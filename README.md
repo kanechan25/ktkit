@@ -277,6 +277,12 @@ Now every divergence is recorded **at the moment it happens** — while the reas
 
 **A change to what the spec promises is a gate**, not a sync: an acceptance criterion, an API shape, a dropped requirement. Somebody is integrating against those. ⛔ "It could not be done" is not "it did not need doing".
 
+### Which agents a `chain` run dispatches
+
+When the repository defines its own agents under `.claude/agents/*.md`, the chain uses them. Step 00 reads their frontmatter — never their bodies — and fills each slot it dispatches: business questions in every ladder go to the repository's analyst, each task at step 05 goes to the implementer whose paths cover it, the R2 review goes to its reviewer, and a role that calls itself a gate signs the spec off at step 03. `tools` decides what an agent may hold: one that cannot write is never a worker, and one that can is never handed a read-only slot. `ktkit:minimal-diff-guard` is never replaced, and no agent's `model` is overridden. A slot nothing fits keeps the agent it had before.
+
+Every agent the run does **not** use is printed in the chat at step 00, and again at the end, with the reason and the fix: no `tools` declared (`S1`), no slot fits or the tools contradict it (`S2`), or the body commits, pushes or creates a branch (`S3`). It is a notice, not a gate. A map file at `.claude/claude/chain/agents.map.yml` names an agent for a slot outright; `--agents off` turns the whole thing off. Details: `references/agents.md`.
+
 ### What a `chain` run costs
 
 A run is checked at every **phase** boundary against `cost.jsonl` — what agents actually reported — and stops on a boundary rather than mid-phase. That matters more here than in a reconnaissance run, because each phase ends on a *complete artifact*: stopping after phase B leaves a finished spec, not half an evidence set.
@@ -1031,6 +1037,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 ```
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
+
+### Upgrading to 6.9.0 — chain dispatches the repository's own agents
+
+**Behaviour change for `/ktkit:chain`** in any repository that has `.claude/agents/*.md`. Step 00 now reads that roster with `scripts/agents.py` and fills the chain's slots from it: business questions in the ladders of `analyze-feat`, `feat-req-specs`, `rca` and `bug-fix-specs`, the worker for each task at step 05 by its paths, the R2 reviewer, the `analyze-feat` explorer, and a spec gate after step 03 when a role describes itself as one — whose `REJECT` is a hard stop. Every repository agent the run does not use is printed in the chat at step 00 and at the end, with why and how to fix it. Without `.claude/agents/`, or with `--agents off`, nothing changes. `cost.jsonl` records a repository agent's own model, and `dispatch_log.py` takes `--agent-type` and `--source`.
 
 ### Upgrading to 6.8.0 — chain gates no longer wait unless --confirm is passed
 
