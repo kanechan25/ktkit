@@ -25,7 +25,6 @@ area: <cách repo này gọi vùng đó>
 reported_severity: <nguyên lời ops>
 gh_issue: <N>
 sources: [ops-chat]
-confirmed_by_ops: true
 supersedes: <file raise trước>
 completeness: <n>/9
 next: analyze

@@ -26,7 +26,7 @@ it even when the answer looks obvious.
 # you already know it is a change request, not a defect
 /ktkit:raise-issue --type cr "deadline should count working days, not calendar days"
 
-# re-raising into a folder that exists, without being asked to approve the slug again
+# force a specific folder, e.g. re-raising into one that exists
 /ktkit:raise-issue --slug 4821-export-button-dead "still broken after the deploy"
 
 # somewhere other than the artifact root
@@ -46,16 +46,9 @@ Under `prompts/`, which is what makes it an **input** to the rest of the toolkit
 Re-raising the same problem writes a new timestamped file in the same folder — nothing is ever
 overwritten, so the successive framings of one problem stay readable side by side.
 
-## The two gates
+## No confirm before the write
 
-| Gate | What it does |
-| ---- | ------------ |
-| **Missing data** (soft) | A required field is empty and you do not know it → the file is written anyway, marked `[MISSING]`. Missing data never blocks you. |
-| **S5b confirm** (hard) 🔴 | The skill replays the problem in ≤ 10 lines and asks whether that is the problem you are hitting. **No `đúng`, no file.** `--no-ask` does not skip it; nothing does. |
-
-The confirm comes *after* verification on purpose: by then you are looking at the `[UNVERIFIED]` and
-`[LOCATED]` lines too, which is where a misremembered screen or function name gets caught — the
-single most expensive error this skill can make.
+Missing data never blocks: a required field you do not know is written as `[MISSING]`. And the skill never asks you to approve the slug or the file — it writes straight into the resolved directory, then replays what it wrote in ≤ 10 lines, including every `[UNVERIFIED]` and `[LOCATED]` line. That replay is where a misremembered screen or function name gets caught; if it is wrong, re-raise into the same folder and a new timestamped file supersedes the old one.
 
 ## Every fact carries a label
 

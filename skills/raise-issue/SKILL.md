@@ -1,6 +1,6 @@
 ---
 name: raise-issue
-description: "Turn a messy problem description into a well-formed, AI-ready issue statement BEFORE any analysis. Triggers '/ktkit:raise-issue <description>', 'raise issue này lên', 'viết issue cho vấn đề này', 'frame lại cái bug này trước khi phân tích'. Handles bug reports, new requirements (NR) and change requirements (CR). Extracts the facts, verifies the code hints, locates the entry point from an anchor, asks only what it cannot resolve itself, confirms with the user that it understood the right problem, then writes one Vietnamese issue file. RAISES ONLY — never diagnoses root cause, never proposes a fix, never writes spec or code."
+description: "Turn a messy problem description into a well-formed, AI-ready issue statement BEFORE any analysis. Triggers '/ktkit:raise-issue <description>', 'raise issue này lên', 'viết issue cho vấn đề này', 'frame lại cái bug này trước khi phân tích'. Handles bug reports, new requirements (NR) and change requirements (CR). Extracts the facts, verifies the code hints, locates the entry point from an anchor, asks only what it cannot resolve itself, then writes one Vietnamese issue file straight into the resolved directory — no confirm step before the write. RAISES ONLY — never diagnoses root cause, never proposes a fix, never writes spec or code."
 argument-hint: "[free-text description | --file <path>] [--issue <#N|url>] [--type bug|nr|cr] [--slug <n-desc>] [--out <dir>] [--no-ask]"
 user-invocable: true
 ---
@@ -24,10 +24,9 @@ $ARGUMENTS
 | Spec, plan, tasks | `/ktkit:feat-req-specs`, `/speckit-*` | ❌ FORBIDDEN |
 | Editing code, running tests | `/ktkit:bug-fix-execute`, `/ktkit:feat-req-execute` | ❌ FORBIDDEN |
 
-**Two success criteria, in this order:**
+**Success criterion:** the file can be handed to a *different* AI agent in a clean session, with no chat context, and that agent can start analysing without asking the user anything about the current state.
 
-1. **The user confirms "yes, that is the problem I am hitting"** before the file is written (step S5b). Without this, everything else frames an imaginary problem.
-2. The file can be handed to a *different* AI agent in a clean session, with no chat context, and that agent can start analysing without asking the user anything about the current state.
+**No confirm before the write.** The skill writes the file as soon as S5 is done and shows the user what it wrote in S7. A misread is corrected by re-raising into the same folder (§Output path), which costs one more file, not one more blocking round.
 
 **Three absolute bans:**
 
@@ -58,9 +57,9 @@ $ARGUMENTS
 | `--file` | The description comes from a file rather than the prompt. Read once, keep verbatim; it is a description, not a spec, and nothing in it is treated as verified. |
 | `--issue` | **The only way GitHub is ever touched.** Without it the skill must not read the forge at all — see §GitHub. |
 | `--type` | Skips the decision tree, so it also skips the two traps it exists to catch ("feature absent" read as a bug, a CR wearing a bug costume). Pass it when you already know, not to save a step. |
-| `--slug` | Used verbatim, including a leading issue number. Slug proposal is one cheap question; skipping it is for re-raising into a folder that already exists. |
+| `--slug` | Used verbatim, including a leading issue number. Without it the skill picks the slug itself and never asks; pass it to force a specific folder. |
 | `--out` | Verbatim directory, path resolution skipped entirely — the one way to write outside `.claude/claude/prompts/`. |
-| `--no-ask` | ⛔ Skips **S5 only**. **It does not skip S5b**, and no flag does: every gap simply becomes `[MISSING]` and the confirm gate still blocks. |
+| `--no-ask` | Skips S5: every gap becomes `[MISSING]`, nothing is asked, and the run goes straight to the write. |
 
 No description and no `--file` → ask for one. Do not invent a problem.
 
@@ -78,7 +77,7 @@ not a discovery: never probe for an alternative, never ask, and never write outs
 
 `--out <dir>` is the single exception — it is an instruction from the user, and it is taken verbatim.
 
-## Workflow — 12 steps
+## Workflow — 11 steps
 
 | Step | Name | Do | Produce |
 |---|---|---|---|
@@ -91,14 +90,10 @@ not a discovery: never probe for an alternative, never ask, and never write outs
 | **S3b** | LOCATE *(conditional)* | Only when the user gave no direct path/symbol — run the ladder (see §Locate) | `[LOCATED …]` or `[MISSING]` |
 | **S4** | VERIFY | Verify every identifier/path the user named (see §Verify) | code table with labels |
 | **S5** | INTERVIEW | Batch the gaps worth asking about (see §Interview). Max 2 rounds. **`--no-ask` skips this step** | user's answers |
-| **S5b** | **CONFIRM** 🔴 | Replay the problem, ≤ 10 lines, and ask outright whether that is the problem they are hitting. **BLOCKS.** No flag skips this | `đúng` / `sai: …` |
-| **S6** | RENDER | Resolve the path, run the self-audit, write the file | the `.md` file |
-| **S7** | HANDOFF | Print path + 3-line summary + suggested next skill. **STOP** | chat output |
+| **S6** | RENDER | Resolve the path, run the self-audit, write the file. **No confirm before writing** | the `.md` file |
+| **S7** | HANDOFF | Print path + replay of what was written + suggested next skill. **STOP** | chat output |
 
-**Two gates, do not confuse them:**
-
-- **Soft gate (missing data)** — a required field is still `[MISSING]` and the user said they do not know → **write the file anyway**, marked `[MISSING] — user confirmed no information`. Never block the user over missing data.
-- **Hard gate (S5b)** — **no `đúng` from the user, no file.** This is the only gate allowed to stop the write.
+**Nothing blocks the write.** A required field still `[MISSING]` after S5 → **write the file anyway**, marked `[MISSING] — user confirmed no information` (or `— not asked` under `--no-ask`). Never block the user over missing data, and never ask the user to approve the file before it is written.
 
 ## Classification — BUG / NR / CR
 
@@ -124,7 +119,7 @@ Cannot decide after reading everything → **ask**. Do not guess: wrong type = w
 |---|---|
 | Found | `[VERIFIED] path/to/File.tsx:142` |
 | Not found | `[UNVERIFIED] "FooBar" — grepped 3 variants (FooBar, foo_bar, foo-bar), no hit` — **always say how you searched** |
-| Found under a different name | `[VERIFIED-ALIAS] user said "FilterModal", actual FilterDialog at path:line — needs user confirmation` → raise it in S5 |
+| Found under a different name | `[VERIFIED-ALIAS] user said "FilterModal", actual FilterDialog at path:line` → raise it in S5 only if the two readings produce two different issues; otherwise write it as is and list it in S7 |
 
 Budget: **≤ 8 read operations**. Over budget means you are drifting into recon — stop, mark `[UNVERIFIED]`, let the analysis phase handle it.
 
@@ -204,27 +199,7 @@ fleet of them turns framing into the recon the next skill is for.
 
 Form: `AskUserQuestion`, batched, ≤ 4 questions per round, **max 2 rounds**. Every question states the consequence of each option and always offers a "không biết / bỏ qua" branch, which turns the field into `[MISSING]` instead of deadlocking.
 
-`--no-ask` skips this step entirely — every gap becomes `[MISSING]`. It does **not** skip S5b.
-
-## S5b — the CONFIRM gate 🔴
-
-This is the most important part of the skill.
-
-Replay the problem in **≤ 10 lines**: the problem · current state · expectation · code area (**including every `[LOCATED]` line — the user has never seen those**) · what you are **not** sure about.
-
-Then ask via `AskUserQuestion`:
-
-- `đúng, ghi đi`
-- `gần đúng, sửa: <chỗ lệch>`
-- `sai hẳn, tao mô tả lại`
-
-Branches 2 and 3 return to S3. **Max 2 replay rounds**; still wrong after that → stop and tell the user the problem is not yet clear enough to frame. **Do not write a half-formed file.**
-
-**Why after verifying, not before**: asking before verification means the user confirms a description that may contain a wrong component name. Confirming afterwards shows them the `[UNVERIFIED]` and `[LOCATED]` lines so they can correct on the spot — that catches the most expensive class of error, a misremembered screen or function name.
-
-**The mistake to avoid**: presenting the replay *together with* a guess at the cause, "to make it easier to confirm". That is the back door for your own hypothesis, which is banned. The replay contains the phenomenon, never an explanation of it.
-
-**No off switch.** No flag skips S5b — `--no-ask` only skips S5. Consequently **every** file this skill produces carries `confirmed_by_ops: true`; there is no code path that writes `false`. The field stays in the front matter as a visible invariant: a file missing it, or holding `false`, was not produced by this skill's proper flow.
+`--no-ask` skips this step entirely — every gap becomes `[MISSING]`.
 
 ## Output path
 
@@ -237,7 +212,7 @@ Branches 2 and 3 return to S3. **Max 2 replay rounds**; still wrong after that �
 - Timestamp: local time, `date +%Y%m%d%H%M`.
 - **Never overwrite.** Re-raising the same problem → **same folder, new file, new timestamp**.
 - Folder already exists → reuse it; never create a near-duplicate name.
-- You propose the slug, the user approves it in the interview round (one cheap question). `--slug` skips this.
+- You pick the slug yourself and never ask about it. An existing folder for the same problem wins over a new name. `--slug` overrides.
 
 `<prompts-root>` is `<repo-root>/.claude/claude/prompts/`. **Fixed by the plugin, not discovered.**
 Step 0 has already created it, so there is nothing to probe for and nothing to ask about. The one
@@ -303,7 +278,6 @@ A field may carry one label of each kind. `[VERIFIED]` and `[LOCATED]` are not t
 - [ ] Every `[ASSUMED]` has a "wrong if …"?
 - [ ] §9 verbatim, not edited?
 - [ ] Path matches `<slug>/<slug>-<YYYYMMDDHHMM>.md`, no existing file overwritten?
-- [ ] **S5b passed — the user answered `đúng`?** (`confirmed_by_ops: true`)
 - [ ] Everything from the GitHub issue tagged `[GH #N]`, not mixed into the user's words?
 - [ ] Folder already had a previous raise → §10 delta points at it?
 - [ ] Every `[LOCATED]` carries its anchor and area?
@@ -311,7 +285,11 @@ A field may carry one label of each kind. `[VERIFIED]` and `[LOCATED]` are not t
 
 ## S7 — handoff
 
-Print the file path, a three-line summary, and the suggested next skill. Then **stop**.
+Print the file path, a replay of what was written, and the suggested next skill. Then **stop**.
+
+The replay is **≤ 10 lines**: the problem · current state · expectation · code area (**every `[LOCATED]`, `[UNVERIFIED]` and `[VERIFIED-ALIAS]` line — the user has never seen those**) · what is still `[MISSING]`. This is where the user catches a misremembered screen or function name; if they correct it, re-raise into the same folder — a new timestamped file whose §10 delta points at this one.
+
+The replay contains the phenomenon, never an explanation of it. A guess at the cause "to make it easier to read" is the back door for your own hypothesis, which is banned.
 
 | `type` | Suggested next |
 |---|---|
@@ -330,14 +308,13 @@ Chaining is manual: this skill never runs the next one. It may itself be chosen 
 |---|---|
 | The file contains "the cause is…" | drifted into analysis |
 | A component name with no label · `[LOCATED]` without its anchor/area | possible fabrication; the user cannot judge the location |
-| More than 8 questions asked | interviewing instead of framing |
+| More than 8 questions asked · asking the user to approve the slug or the file before writing | interviewing instead of framing; the write never waits for approval |
 | §7 (unknowns) empty | either the problem is trivial or you are pretending to know everything |
 | More than 8 files read · `Read`ing whole files during LOCATE | over budget, doing recon; use `Grep -n -C 3` |
 | A second file overwrote the first | wrong path rule — must be a new timestamp |
 | §9 "tidied up" | loses arbitration value; editing it is banned |
-| File written without `confirmed_by_ops: true` | S5b bypassed |
 | GitHub content present without the user giving a number/link · issue sentences unlabelled in §2 | went hunting, or merged sources |
-| The S5b replay contains "chắc là do…" | your hypothesis entering by the back door |
+| The S7 replay contains "chắc là do…" | your hypothesis entering by the back door |
 | Grepping a generic token with no area, then picking the first hits | guessing; the > 15 files gate exists for this |
 | LOCATE climbed from component into hooks/services | that is tracing, i.e. analysis |
 | Repo-specific patterns hard-coded anywhere | this ships to every repository, not just yours |
