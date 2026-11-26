@@ -164,6 +164,10 @@ def main(argv=None):
                     help="read the payload from stdin")
     ap.add_argument("--payload-chars", type=int, default=None,
                     help="the length, when the payload itself is not available")
+    ap.add_argument("--agent-type", default=None, dest="agent_type",
+                    help="the subagent_type dispatched, when it differs from --agent")
+    ap.add_argument("--source", default=None,
+                    help="how agents.py chose it: map, auto, lead, default or off")
     ap.add_argument("--keep", action="store_true",
                     help="store the payload text alongside its size")
     ap.add_argument("--report", action="store_true", help="rewrite dispatch.md")
@@ -193,6 +197,10 @@ def main(argv=None):
     row = {"at": time.time(),
            "at_iso": time.strftime("%Y-%m-%dT%H:%M:%S"),
            "wave": a.wave, "agent": a.agent, "chars": chars}
+    if a.agent_type:
+        row["agent_type"] = a.agent_type
+    if a.source:
+        row["source"] = a.source
     if a.keep and text is not None:
         row["payload"] = text
     append(a.base, row)

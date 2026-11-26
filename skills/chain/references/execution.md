@@ -27,6 +27,8 @@ the ledger's.
 T03:
   mode: inline | subagent          # who does the work
   executor: worker | trivial       # which discipline it runs under
+  agent: api-builder               # agents.py resolve --slot worker --paths <files>
+  agent_source: auto               # map | auto | lead | default -- see references/agents.md
   tier: R0 | R1 | R2               # how much review it earns -- see below
   parallel_group: g1               # tasks in one group may run concurrently
   review: minimal-diff-guard, requesting-code-review
@@ -123,6 +125,10 @@ that would be reviewed by it.
 | Role | Agent | Tools | Model |
 | ---- | ----- | ----- | ----- |
 | minimal-diff-guard | `ktkit:minimal-diff-guard` | `Read, Grep, Glob` | haiku |
+| reviewer (R2) | `agents.py resolve --slot reviewer` — the repo's own, else `superpowers:requesting-code-review` | the agent's own | the agent's own |
+
+The guard is never replaced by a project agent; the reviewer is, when the repository has one. Its
+model is whatever its frontmatter declares — the chain does not override it.
 
 ⛔ **Read-only, and it reports rather than fixes.** It answers one narrow
 question — is this the change that was asked for — and it answers it before any

@@ -1,7 +1,7 @@
 ---
 name: chain
 description: "Run a requirement through analysis, spec and plan as one closed loop instead of four hand-typed commands. Takes a requirement file or a described request, routes it to one of four lanes -- BUG, CR, NR or TRIVIAL -- runs the analysis skill, then resolves the open questions that analysis deliberately did not ask -- dispatching resolver subagents and recording every answer in an append-only ledger the later phases read instead of re-deriving. Produces the same artifacts the skills always produced, at the same paths. Stops only for what a resolver cannot settle and being wrong would be expensive. Implementation is off unless --execute is passed. --full goes further: implementation, one commit per task with a body built from the run's own files, then a pull request through /ktkit:create-pr with the run's context handed over. Trigger on /ktkit:chain <file>, or when the user wants a requirement carried to a reviewed spec without driving each step."
-argument-hint: "<requirement.md | described request> [--bug|--cr|--nr|--trivial] [--feature] [--to A|B|C] [--plan yes|no] [--execute] [--full] [--confirm] [--pr-to <branch>] [--draft] [--lang en|ja] [--resume | --fresh] [--budget <token>] [--wind-down <pct>] [--ledger-scope run|dir] [--rounds N]"
+argument-hint: "<requirement.md | described request> [--bug|--cr|--nr|--trivial] [--feature] [--to A|B|C] [--plan yes|no] [--execute] [--full] [--confirm] [--pr-to <branch>] [--draft] [--lang en|ja] [--resume | --fresh] [--budget <token>] [--wind-down <pct>] [--ledger-scope run|dir] [--rounds N] [--agents auto|off|<map-file>]"
 ---
 
 # chain — one requirement in, a reviewed spec out
@@ -44,6 +44,7 @@ phase never re-asks it, and a single place where the run stops.
                           reaches this. Default 96
     [--ledger-scope run|dir]  `dir` reads sibling runs' ledgers, as leads only
     [--rounds N]          self-loop rounds per phase. Default 2
+    [--agents auto|off|<map-file>]  which agents fill the slots. Default auto
 ```
 
 | Flag | What it actually means |
@@ -58,6 +59,7 @@ phase never re-asks it, and a single place where the run stops.
 | `--ledger-scope` | `run` (default) reads only this run's ledger. `dir` also reads sibling runs' `resolved.md` in the same `prompts/<rel>/`, and reports a match as **`FOREIGN` with exit 2** — a lead for a resolver, never a conclusion. A row settled last week may be stale, and a wrong `HIT` is worse than a `MISS` because the chain cites an answer to a question nobody asked now and stops looking. |
 | `--resume` | Read `manifest.md`, restart at the first row marked `missing` or `partial`. Rows marked `complete` are never re-run: their ID allocations are cited by every later row, and re-minting them repoints those citations at something else, silently. |
 | `--fresh` | Start at step 00. ⛔ Deletes nothing — the previous run directory is renamed `<base>.<timestamp>/`, and the artifacts under `analyze/`, `specs/` and `pipeline/` are left alone. |
+| `--agents` | `auto` (default) reads `<repo>/.claude/agents/*.md` at step 00 and dispatches the project's own agent wherever one fits a slot, a map file at `<repo>/.claude/claude/chain/agents.map.yml` winning when it exists. `<map-file>` names a map file elsewhere. `off` dispatches exactly what this skill dispatched before 6.9.0. Every agent the run does not use is **reported in the chat**, whatever the mode — see step 00 item 6 and `references/agents.md`. |
 | `--rounds` | Per `/ktkit:escalation-ladder`: at most 5 resolvers per round, at most 2 rounds for one question. `--rounds` moves the second number only. |
 
 ## Layout
@@ -70,6 +72,7 @@ Artifacts stay exactly where the skills already put them. The chain adds only a 
 .claude/claude/chain/<rel>/<base>/
     manifest.md                                    the index, and the resume instruction
     resolved.md                                    the ledger — see below
+    agents.md · agents.json                        which agent fills each slot — step 00 item 6
     steps/00-route.md   01-analyze.md   02-clarify.md
           03-spec.md    04-plan.md      05-implement.md   06-syncback.md
           07-converge.md
@@ -207,6 +210,30 @@ Cheap, and before anything is spent. In order:
    Also read `gh_issue:` from the input's frontmatter. It is the issue every commit and the PR are
    `Part of`. Absent → no issue is linked; ⛔ never one guessed from a branch name.
 
+6. **Which agents fill the slots?** Never a question — read, decided, and printed.
+
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py" scan --repo <root> --base <chain-dir> \
+       [--map <map-file>] [--off]
+   ```
+
+   It reads the frontmatter of `<repo>/.claude/agents/*.md` — ⛔ the lead never opens an agent's
+   body — and writes `agents.md` and `agents.json`. From here on the chain dispatches **slots**, and
+   `agents.py resolve` names the agent: the project's own where one fits, the agent this skill used
+   before 6.9.0 where none does. `references/agents.md` holds the slots, the precedence and the match.
+
+   ⛔ **Print what it prints into the chat, verbatim, now** — before phase 01 spends anything — and
+   again as the last thing the run reports (`agents.py report --base <chain-dir>`). It names every
+   project agent the run will not use and why: `S1` no `tools` declared, `S2` no slot fits or the
+   tools contradict it, `S3` the body commits, pushes or branches, `M1`/`M2` a map entry refused —
+   each with what runs instead and how to fix it. An agent skipped in silence reads to the user as
+   an agent in use. ⛔ **Not a gate, and not governed by `--confirm`**: it is posted, and the run
+   carries on.
+
+   `scan` exits 0 whatever it finds. A slot with several equal candidates is printed as such: pick
+   from `agents.md` — frontmatter only — and record it with
+   `agents.py pick --base <chain-dir> --slot <slot> --agent <name> --reason "<one line>"`.
+
 Ask whatever of 2–5 is still open as **one block**, once, with the defaults filled in — not three
 separate questions. A run that passed a lane flag, `--resume`/`--fresh` and `--plan` asks nothing at
 all and goes straight to 01.
@@ -256,8 +283,9 @@ for each unsettled row:
                      → MISS ⇒ queue it
 round = 1
 while queue and round <= --rounds:
-    take at most 5, dispatch ktkit:escalation-resolver — one question per agent,
-    all in ONE message so they run concurrently
+    take at most 5, dispatch the slot's agent — resolver-business for what the
+    system SHOULD do, resolver-code for what the code DOES (agents.py resolve);
+    one question per agent, all in ONE message so they run concurrently
     each returns ONE line; append it to the ledger; drop what reached T1..T3.5
     round += 1
 survivors are T4. Cap at 3, merge the rest into one representative row.
@@ -270,10 +298,26 @@ upsert A's gate block:  upsert_block.py <A> --block - --marker chain
 ⛔ The lead never opens the files the resolvers read. It holds the question, the tier, and a
 one-line conclusion with its citation.
 
+A reply from a project agent goes through `agents.py check-reply --slot <slot>` before it reaches the
+ledger. Exit 1 ⇒ dispatch the same question once to `ktkit:escalation-resolver` and use that answer.
+⛔ Prose never enters the ledger.
+
 ### 03 — spec
 
 Run the lane's spec skill, pointed at `A`, and **pass it the ledger path**. That skill runs its own
 ladder — the chain does not run one for it — but the ledger stops it re-asking what step 02 settled.
+
+**Then the project's spec gate, when it has one.** `agents.py resolve --base <chain-dir> --slot
+spec-gate` exit 1 ⇒ there is none; skip this paragraph. Otherwise dispatch that agent with `spec.md`
+(or `fix.md`), the ledger path and the reply format — `APPROVE`, `REJECT: <reason> — <path:line>` or
+`NEEDS-HUMAN: <question>` — checked by `check-reply --slot spec-gate`. The project declared that role a
+gate, so the chain does not overrule it:
+
+| Reply | What happens |
+| ----- | ------------ |
+| `APPROVE` | recorded in `steps/03-spec.md`; continue |
+| `NEEDS-HUMAN` | the question becomes a T4 row of this step's gate — inside the three-row cap, not a new gate |
+| `REJECT` | ⛔ **a hard stop**, like a preflight failure: there is no default to accept. Write the reason and its `path:line` into `steps/03-spec.md` and the manifest, and stop |
 
 Its HARD STOP is **conditional here**: `--metric` clean and no OPEN row ⇒ print the ✅ and 🟡 tables
 into `steps/03-spec.md` and continue. Otherwise this is the gate. See below — without `--confirm` it
@@ -411,6 +455,18 @@ command. ⛔ Writing every brief up front and then having a change request kill 
 third of them pays twice for the same tasks. `references/execution.md` holds the
 five slots and why each one is load-bearing.
 
+**Which agent works the task** is decided when the brief is written, from the brief's `files` slot:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py" resolve --base <chain-dir> \
+    --slot worker --paths <the brief's files, comma-separated>
+```
+
+It prints `<agent>\t<source>` — the project's worker whose paths cover the task, or
+`general-purpose` when none covers all of it. Exit 3 lists equal candidates: pick from `agents.md`.
+Record both as `agent:` and `agent_source:` in `execution.yml`. A worker from the project brings its
+own rules; the brief still adds the chain's: no commit, no push, no branch — the chain commits.
+
 ⛔ **The worker receives the brief and nothing else.** Never the conversation: a
 transcript carries the decisions *and everything that lost*, and a worker that
 can see a rejected option will occasionally build it.
@@ -439,7 +495,9 @@ lowered, and never by the work being reviewed.
 # gate PASS, and not before
 ```
 
-Invoke `superpowers:requesting-code-review` on the change. This is the step that costs usage, and it
+`agents.py resolve --base <chain-dir> --slot reviewer` names the reviewer. The project's own reviewer
+⇒ dispatch it with the brief and the changed files. Otherwise invoke
+`superpowers:requesting-code-review` on the change. This is the step that costs usage, and it
 is worth it precisely because everything a compiler can answer has already been answered for free.
 
 ⛔ **Gate FAIL ⇒ this step does not run at all.** Not "runs with a note", not "runs and mentions the
@@ -849,6 +907,11 @@ the only evidence for whether `--threshold` sits where it should.
 - Pause without starting the `--await-reset` watch, or ask before continuing once it has resumed
 - Treat a `FOREIGN` row as an answer, or let one close a row in this run's ledger
 - Read a source file in the lead because it would be quicker than dispatching.
+- Dispatch `general-purpose`, `Explore` or `ktkit:escalation-resolver` for a slot `agents.py resolve`
+  gave to a project agent — or a project agent to a slot it did not give it.
+- Open a project agent's body in the lead; the frontmatter in `agents.md` is all a choice needs.
+- Leave step 00's agent block out of the chat, or hold the run on it as if it were a gate.
+- Let a project agent replace `ktkit:minimal-diff-guard`, or override the `model:` an agent declares.
 - Carry a phase's findings forward in conversation instead of in its step file.
 - Re-run a step the manifest marks `complete`.
 - Open a gate for something a resolver was never asked.
@@ -873,3 +936,4 @@ the only evidence for whether `--threshold` sits where it should.
 | `references/converge-loop.md` | Step 07 in full: what converge is, the two-round cap, and which lanes run it |
 | `references/execution.md` | `execution.yml`, the five brief slots, the tiers, and why the batch threshold is still unwritten |
 | `references/lanes.md` | the four lanes, TRIVIAL's entry conditions, and the BUG lane's boundary with SDD |
+| `references/agents.md` | the slots, how the project's agents fill them, and what is reported to the chat |

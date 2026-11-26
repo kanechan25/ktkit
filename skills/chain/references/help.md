@@ -68,6 +68,12 @@ task with a body built from the run's own files, and open the PR through `/ktkit
 
 # wind down earlier than the default 96% of any session or weekly window
 /ktkit:chain requirement.md --execute --wind-down 90
+
+# use only the agents this skill used before 6.9.0, ignoring .claude/agents/
+/ktkit:chain requirement.md --agents off
+
+# say outright which of the repo's agents fills which slot
+/ktkit:chain requirement.md --execute --agents .claude/team/agents.map.yml
 ```
 
 ## Flags
@@ -91,6 +97,7 @@ task with a body built from the run's own files, and open the PR through `/ktkit
 | `--contract` *(on `deviation.py`)* | — | Marks a divergence that changes what the spec **promises** — an acceptance criterion, an API shape, a dropped requirement. It becomes a gate at step 06 rather than syncing on its own — one that waits only with `--confirm`. |
 | `--ledger-scope run\|dir` | `run` | `dir` also reads sibling runs' ledgers in the same `prompts/<rel>/` and reports a match as **`FOREIGN`, exit 2** — a lead for a resolver, never a conclusion. |
 | `--rounds N` | `2` | Self-clarify rounds per phase. |
+| `--agents auto\|off\|<map-file>` | `auto` | `auto` reads `<repo>/.claude/agents/*.md` and dispatches the repo's own agent wherever one fits a slot — business questions, the worker for each task by its paths, the R2 reviewer, a spec gate. A map at `.claude/claude/chain/agents.map.yml` wins when present; `<map-file>` names one elsewhere. `off` uses the agents this skill used before. Whatever the mode, step 00 prints in the chat every repo agent it will **not** use and why — no `tools` declared, no slot fits, or its body commits or pushes — and prints it again at the end. |
 
 ## ⭐ What it costs, and where it stops
 

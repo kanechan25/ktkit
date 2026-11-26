@@ -384,6 +384,13 @@ Delegate the searching: **`Agent(subagent_type: "ktkit:escalation-resolver")`, o
 call**, several in one message when independent. ⛔ The lead does not open files — it holds the
 question, the `Tier`, and a one-line conclusion with its citation.
 
+**Which agent answers** is `agents.py resolve --slot resolver-business` for a question about what the
+system *should* do, and `--slot resolver-code` for what the code *does* — pass `--base <chain-dir>`
+under `/ktkit:chain`, `--repo <root>` when run alone. The repository's own analyst answers business
+questions when it has one; otherwise, and for every code question, `ktkit:escalation-resolver` does.
+Script: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py"`; the slots are in
+`references/agents.md`.
+
 ⛔ Nothing reaches the user before the ladder has run, and the workflow opens **exactly one** gate
 (the HARD STOP), capped at 3 rows, every row with a default and a recommendation.
 

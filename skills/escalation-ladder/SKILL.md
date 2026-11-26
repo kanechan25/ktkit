@@ -89,7 +89,11 @@ can pull in the project's own auto-loaded conventions — tens of thousands of t
 context you keep.
 
 So: **one unknown, one resolver subagent.** Dispatch `ktkit:escalation-resolver`, giving it exactly
-one question, the paths it may read, and nothing else. The resolver holds `Read, Bash` and **no**
+one question, the paths it may read, and nothing else. When the repository has its own agents, a
+question about what the system *should* do goes to the agent
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py" resolve --slot resolver-business` names — its own
+analyst knows where the business documents are — under exactly the same rules: one question, the
+paths, the three-line reply, checked with `agents.py check-reply` before it is used. The resolver holds `Read, Bash` and **no**
 `Grep`/`Glob` — declaring `Bash` removes them on this harness — so it searches through the shell.
 
 ⛔ **Never pass it your own reasoning or your candidate answer.** Shared analysis is what makes a

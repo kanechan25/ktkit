@@ -112,16 +112,25 @@ MODEL_UNRESOLVED = "[not-an-agent]"
 MODEL_INHERIT = "inherit"
 
 
-def agent_model(name):
+def agent_model(name, base=None):
     """The `model:` an agent declares, or why it could not be read.
 
     `inherit` is a real answer, not a missing one -- it means the agent runs on
     whatever the session runs on. Rows for the pipeline skills, which are not
-    agents at all, get MODEL_UNRESOLVED rather than a guess.
+    agents at all, get MODEL_UNRESOLVED rather than a guess. A repository's own
+    agent is looked up in the run's `agents.json`, written by `agents.py scan`.
     """
     if not name:
         return MODEL_UNRESOLVED
-    path = os.path.join(ROOT, "agents", "%s.md" % name)
+    if base:
+        try:
+            roster = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        except (IOError, OSError, ValueError):
+            roster = {}
+        for a in roster.get("agents", []):
+            if a.get("name") == name:
+                return a.get("model") or MODEL_INHERIT
+    path = os.path.join(ROOT, "agents", "%s.md" % name.split(":", 1)[-1])
     if not os.path.isfile(path):
         return MODEL_UNRESOLVED
     try:
@@ -352,7 +361,7 @@ with an empty field meaning the agent did not report that number.""")
                     return None
             append_row(args.base, {
                 "kind": "agent", "at": stamp, "wave": args.wave, "agent": agent,
-                "model": agent_model(agent),
+                "model": agent_model(agent, args.base),
                 "toolset": toolset, "tokens_in": maybe(parts[2]),
                 "tokens_out": maybe(parts[3]), "tokens_total": None,
                 "tool_calls": maybe(parts[4]), "seconds": maybe(parts[5]),
@@ -370,7 +379,7 @@ with an empty field meaning the agent did not report that number.""")
                 usage = {"unparsed": args.usage_json[:500]}
         append_row(args.base, {
             "kind": "agent", "at": now(), "wave": args.wave, "agent": args.agent,
-            "model": agent_model(args.agent),
+            "model": agent_model(args.agent, args.base),
             "toolset": args.toolset, "tokens_in": args.tokens_in,
             "tokens_out": args.tokens_out, "tokens_total": args.tokens_total,
             "tool_calls": args.tool_calls, "seconds": args.seconds,

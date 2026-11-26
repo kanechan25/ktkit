@@ -44,6 +44,14 @@ HIGH/CRITICAL `gitnexus_impact`, an incomplete checklist at `/speckit-implement`
 cap. ⛔ Nothing else changes: a preflight failure, a legacy spec, a failing build and a deviation lint
 failure stop in either mode, because there is no default to accept.
 
+## Agents — the repository's own, when the run has a roster
+
+Under `/ktkit:chain`, `<run-dir>/agents.json` says which agent fills each slot. A task worked in a
+subagent goes to the agent recorded as `agent:` in `<run-dir>/execution.yml`, chosen by
+`agents.py resolve --slot worker --paths <files>`; the R2 review goes to `--slot reviewer`. Every brief
+still says: no commit, no push, no branch. Run directly, there is no roster and nothing here changes.
+`references/agents.md` has the slots.
+
 ## ⚠️ FORMAT GATE (Soft Gate — applies to all steps below)
 
 Before writing any code change, check:

@@ -34,6 +34,8 @@ OUTPUT: A's gate block replaced · resolved.md longer · steps/02-clarify.md
    while queue and round <= N:
        take at most 5 questions                                 [ladder budget]
        dispatch Agent(subagent_type: "ktkit:escalation-resolver")
+           -- or the agent `agents.py resolve --slot resolver-business` names,
+              for a question about what the system SHOULD do  [references/agents.md]
            one question per agent
            ALL of them in ONE message                           [saving 3]
            pass the question, the paths it may read, nothing else
@@ -80,6 +82,10 @@ Exactly three things: the question, the paths it may read, and the format of its
 ⛔ Not the other questions in the queue. ⛔ Not what the analysis concluded. ⛔ Not a candidate
 answer. Each of those turns an independent check into a confirmation of the lead's own reading,
 which is the failure the whole arrangement exists to avoid.
+
+⛔ The same three things, and nothing more, when the slot is filled by the project's own analyst. Its
+reply passes `agents.py check-reply --slot resolver-business` before it is appended; exit 1 ⇒ the
+question goes once to `ktkit:escalation-resolver`, and only that answer reaches the ledger.
 
 The resolver holds `Read, Bash` and has **no** `Grep`/`Glob` — declaring `Bash` removes them on this
 harness — so it searches through the shell. That is its problem, not the caller's.

@@ -40,6 +40,12 @@ Apply the fix described in the approved fix plan. Skip investigation — `/ktkit
 
 Rows 2 and 3 are read, **never renamed and never rewritten**: an old file stays exactly as it is.
 
+## Agents — the repository's own, when the run has a roster
+
+Under `/ktkit:chain`, `<run-dir>/agents.json` says which agent fills each slot. When the fix is worked
+in a subagent, it goes to the agent `agents.py resolve --slot worker --paths <the fix plan's files>`
+names, with the brief saying: no commit, no push, no branch. Run directly, nothing here changes.
+
 ## ⚠️ FORMAT GATE (Soft Gate — applies to all steps below)
 
 Before writing any code change, check:

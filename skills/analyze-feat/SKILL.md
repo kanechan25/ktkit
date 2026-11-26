@@ -365,7 +365,8 @@ For everything else, sequential cluster reads (Phase 4, Option A) give equivalen
 if subsystems <= 2 OR subsystems share context:
     → sequential cluster reads (Phase 4A)
 else if user wants speed AND risk >= HIGH:
-    → parallel Explore agents, one per independent subsystem
+    → parallel explorer agents, one per independent subsystem —
+      the agent `scripts/agents.py resolve --slot explorer` names (`Explore` when the repo has none)
 ```
 
 **Worth it for**: Race conditions, cross-layer security analysis, features restructuring multiple independent modules simultaneously.
@@ -647,7 +648,7 @@ Print to conversation (NOT the full report — just the handoff summary):
 | 3b — Peek | `Grep` top-level, head_limit: 50 | ~350/file | Before Full Read |
 | 3c — Full Read | `Read` with offset/limit | ~500–2,000 | Max 3 files |
 | 4 — Impact | `gitnexus_impact` or cluster reads | ~1,000 | Always |
-| 5 — Agents | Parallel `Explore` agents | ~5,000+ | Opt-in only |
+| 5 — Agents | Parallel explorer agents (`Explore`, or the repo's own) | ~5,000+ | Opt-in only |
 | 6.5 — Self-audit | Re-read own report, no new tool calls | ~600 | Always |
 | Context7 | Library docs lookup | Variable | External lib behavior only |
 | LSP | TypeScript diagnostics/type info | ~200 | When type conflicts suspected |
@@ -708,6 +709,13 @@ disagreeing, a sentence with two readings, a fact about a library — **invoke s
 The searching itself is delegated: **`Agent(subagent_type: "ktkit:escalation-resolver")`, one question per
 call**, several in one message when independent. ⛔ The lead does not open files; it holds the
 question, the `Tier`, and a one-line conclusion with its citation.
+
+**Which agent answers** is `agents.py resolve --slot resolver-business` for a question about what the
+system *should* do, and `--slot resolver-code` for what the code *does* — pass `--base <chain-dir>`
+under `/ktkit:chain`, `--repo <root>` when run alone. The repository's own analyst answers business
+questions when it has one; otherwise, and for every code question, `ktkit:escalation-resolver` does.
+Script: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py"`; the slots are in
+`references/agents.md`.
 
 ⛔ No question reaches the user before the ladder has run. Every unknown gets a `Tier` written into
 report §10. The report's last line carries the escalation metric; `self_resolve_ratio < 0.70` means
