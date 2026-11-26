@@ -1038,6 +1038,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 6.10.0 — raise-issue writes without a confirm gate
+
+**Behaviour change for `/ktkit:raise-issue`.** It no longer asks you to approve the slug, and the S5b gate — replay the problem, block until you answer `đúng` — is gone. The file is written straight into its directory and the ten-line replay is printed afterwards at S7, with every `[LOCATED]`, `[UNVERIFIED]` and `[VERIFIED-ALIAS]` line; if it misread the problem, re-raise into the same folder. `--no-ask` now means nothing is asked at all. The front matter no longer carries `confirmed_by_ops`.
+
 ### Upgrading to 6.9.0 — chain dispatches the repository's own agents
 
 **Behaviour change for `/ktkit:chain`** in any repository that has `.claude/agents/*.md`. Step 00 now reads that roster with `scripts/agents.py` and fills the chain's slots from it: business questions in the ladders of `analyze-feat`, `feat-req-specs`, `rca` and `bug-fix-specs`, the worker for each task at step 05 by its paths, the R2 reviewer, the `analyze-feat` explorer, and a spec gate after step 03 when a role describes itself as one — whose `REJECT` is a hard stop. Every repository agent the run does not use is printed in the chat at step 00 and at the end, with why and how to fix it. Without `.claude/agents/`, or with `--agents off`, nothing changes. `cost.jsonl` records a repository agent's own model, and `dispatch_log.py` takes `--agent-type` and `--source`.
