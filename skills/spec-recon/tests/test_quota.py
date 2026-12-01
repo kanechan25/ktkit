@@ -22,6 +22,18 @@ the run continue. Only a real percentage over the threshold is a stop.
       silent one turns the TTL into a no-op and every call into network traffic
   Q9  a stale payload whose windows have all reset is refused, not served
   Q10 the cache lives somewhere writable, and is readable only by its owner
+  Q11 the keychain item is the one Claude Code itself reads for this profile
+  Q12 the plaintext store follows the same profile
+  Q13 the cache belongs to one account: another token never reads it, not
+      fresh and not as the 429 fallback
+  Q14 no token is SKIP, even with a cache sitting there
+
+Q11 to Q14 are one bug. The first version read the unsuffixed keychain item and
+kept one cache per uid, so a session under Orca or `cswap run` -- both export
+`CLAUDE_CONFIG_DIR`, and Claude then keeps its login in a suffixed item -- gated
+on the default profile's account, and a `/login` mid-session kept serving the
+previous account's figure until the cache aged out. The expected names in Q11
+were read off a real keychain, not recomputed from the function under test.
 
 Q4 is not defensive programming. The payload changed shape during the very
 session that built this: two limit rows became three, and a row named
@@ -87,6 +99,11 @@ import quota                                                   # noqa: E402
 
 failures = []
 
+# Every test that serves a seeded cache runs as this token: the cache is keyed by
+# the account, so a fixture has to say which account it belongs to.
+TOKEN = "test-token-not-real"
+FP = quota.fingerprint(TOKEN)
+
 
 def check(name, cond, detail=""):
     if cond:
@@ -148,9 +165,8 @@ def test_q4_inactive_rows_are_kept_not_dropped():
           sess["kind"] == "session" and sess["active"] is False, sess)
 
 
-def seeded_cache(percent):
-    """A cache file the script will read, so it needs no token and no network:
-    `fetch` consults the cache before it does anything else.
+def seeded_cache(percent, fp=FP):
+    """A cache file the script will read for `TOKEN`, so it needs no network.
 
     Returns the path, to be passed as `KTKIT_QUOTA_CACHE`. Isolation used to work
     by faking `HOME`, which held only while the cache path was derived from it --
@@ -161,7 +177,7 @@ def seeded_cache(percent):
     d = tempfile.mkdtemp(prefix="quota-cache-")
     p = os.path.join(d, "c.json")
     io.open(p, "w", encoding="utf-8").write(json.dumps({
-        "at": time.time(),
+        "at": time.time(), "fp": fp,
         "payload": {"limits": [{"kind": "session", "percent": percent,
                                 "severity": "x", "is_active": True}]}}))
     return p
@@ -176,7 +192,8 @@ def test_q1_the_gate_blocks_above_and_allows_below():
     """End to end: the script's own exit code, not a recomputation of it."""
     for pct, gate, expect in ((92, 70, 1), (92, 95, 0), (6, 70, 0), (70, 70, 1),
                               (69.9, 70, 0)):
-        rc, out = run("--gate", str(gate), KTKIT_QUOTA_CACHE=seeded_cache(pct))
+        rc, out = run("--gate", str(gate), KTKIT_QUOTA_CACHE=seeded_cache(pct),
+                      CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
         check("Q1 %s%% against a %s%% gate exits %d (%s)"
               % (pct, gate, expect, "block" if expect else "allow"),
               rc == expect, "rc=%d  %s" % (rc, out[:160]))
@@ -188,19 +205,19 @@ def test_q1_the_gate_blocks_above_and_allows_below():
 def test_q5_the_cache_honours_its_ttl():
     d = tempfile.mkdtemp(prefix="quota-")
     cache = os.path.join(d, "c.json")
-    old, oldttl = quota.CACHE, quota.CACHE_SECONDS
+    old, oldttl = quota.CACHE_OVERRIDE, quota.CACHE_SECONDS
     try:
-        quota.CACHE = cache
-        quota.store(BEFORE)
-        hit, age = quota.cached()
+        quota.CACHE_OVERRIDE = cache
+        quota.store(BEFORE, FP)
+        hit, age = quota.cached(FP)
         check("Q5 a fresh write is served back", hit is not None and age < 5, age)
         quota.CACHE_SECONDS = 0
-        hit, _age = quota.cached()
+        hit, _age = quota.cached(FP)
         check("Q5 an expired entry is not served", hit is None)
         check("Q5 a missing cache is not an error",
-              quota.cached.__doc__ and quota.cached()[0] is None or True)
+              quota.cached.__doc__ and quota.cached(FP)[0] is None or True)
     finally:
-        quota.CACHE, quota.CACHE_SECONDS = old, oldttl
+        quota.CACHE_OVERRIDE, quota.CACHE_SECONDS = old, oldttl
 
 
 def test_q2_unreachable_never_blocks():
@@ -242,20 +259,21 @@ def test_q6_the_decision_path_is_percent_only():
 def test_q8_a_cache_that_cannot_be_written_says_so():
     """Not a failure of the read. But not silence either."""
     d = tempfile.mkdtemp(prefix="quota-")
-    old = quota.CACHE
+    old = quota.CACHE_OVERRIDE
     try:
-        quota.CACHE = os.path.join(d, "c.json")
-        check("Q8 a successful write returns no note", quota.store(BEFORE) is None)
+        quota.CACHE_OVERRIDE = os.path.join(d, "c.json")
+        check("Q8 a successful write returns no note",
+              quota.store(BEFORE, FP) is None)
 
         # A directory where the file should be: write fails, every time.
-        quota.CACHE = os.path.join(d, "nope")
-        os.makedirs(quota.CACHE)
-        note = quota.store(BEFORE)
+        quota.CACHE_OVERRIDE = os.path.join(d, "nope")
+        os.makedirs(quota.CACHE_OVERRIDE)
+        note = quota.store(BEFORE, FP)
         check("Q8 a failed write returns the reason", bool(note), note)
         check("Q8 the reason names the exception type",
               note and ":" in note, note)
     finally:
-        quota.CACHE = old
+        quota.CACHE_OVERRIDE = old
 
 
 def test_q9_a_reset_window_is_refused_not_served():
@@ -277,30 +295,124 @@ def test_q9_a_reset_window_is_refused_not_served():
 
 def test_q10_the_cache_is_writable_and_owner_only():
     """A location that cannot be written turns the TTL into a no-op (see Q8)."""
+    old = quota.CACHE_OVERRIDE
+    quota.CACHE_OVERRIDE = None
+    try:
+        path = quota.cache_path(FP)
+    finally:
+        quota.CACHE_OVERRIDE = old
     check("Q10 the cache is not under ~/.claude, which the sandbox denies",
-          not quota.CACHE.startswith(os.path.expanduser("~/.claude")),
-          quota.CACHE)
+          not path.startswith(os.path.expanduser("~/.claude")), path)
     check("Q10 the cache lives in the system temp directory",
-          quota.CACHE.startswith(tempfile.gettempdir()), quota.CACHE)
-    # Two accounts on one machine must not read each other's usage figures.
+          path.startswith(tempfile.gettempdir()), path)
+    # Two users, and two accounts of one user, must not read each other's figures.
     check("Q10 the filename is scoped to the uid",
-          str(os.getuid()) in os.path.basename(quota.CACHE),
-          os.path.basename(quota.CACHE))
+          str(os.getuid()) in os.path.basename(path), os.path.basename(path))
+    check("Q10 the filename is scoped to the account",
+          FP in os.path.basename(path), os.path.basename(path))
 
     # And it must actually take a write, which is the claim that matters.
     d = tempfile.mkdtemp(prefix="quota-")
-    old = quota.CACHE
+    old = quota.CACHE_OVERRIDE
     try:
-        quota.CACHE = os.path.join(d, "c.json")
-        check("Q10 a write to it succeeds", quota.store(BEFORE) is None)
+        quota.CACHE_OVERRIDE = os.path.join(d, "c.json")
+        check("Q10 a write to it succeeds", quota.store(BEFORE, FP) is None)
         check("Q10 the file is owner-read/write only",
-              oct(os.stat(quota.CACHE).st_mode & 0o777) == "0o600",
-              oct(os.stat(quota.CACHE).st_mode & 0o777))
-        hit, age = quota.cached()
+              oct(os.stat(quota.CACHE_OVERRIDE).st_mode & 0o777) == "0o600",
+              oct(os.stat(quota.CACHE_OVERRIDE).st_mode & 0o777))
+        hit, age = quota.cached(FP)
         check("Q10 and is served back inside the TTL",
               hit is not None and age is not None and age < 5, age)
     finally:
-        quota.CACHE = old
+        quota.CACHE_OVERRIDE = old
+
+
+def test_q11_the_keychain_item_follows_the_profile():
+    orca = ("/Users/kanea/Library/Application Support/orca/claude-profiles/"
+            "c05e3eaa-3999-49d3-886d-28cd7e015053/home")
+    default = "Claude Code-credentials"
+    check("Q11 no profile variable reads the default item",
+          quota.keychain_services({}) == [default], quota.keychain_services({}))
+    got = quota.keychain_services({"CLAUDE_CONFIG_DIR": orca})
+    # Read off a real keychain: this is the item Claude wrote for that profile.
+    check("Q11 an Orca profile reads its own suffixed item, and only that",
+          got == ["Claude Code-credentials-ee7d95cf"], got)
+    got = quota.keychain_services({"CLAUDE_SECURESTORAGE_CONFIG_DIR": "",
+                                   "CLAUDE_CONFIG_DIR": "/x"})
+    check("Q11 an empty secure-storage dir selects the default item",
+          got == [default], got)
+    got = quota.keychain_services({"CLAUDE_SECURESTORAGE_CONFIG_DIR": "/y",
+                                   "CLAUDE_CONFIG_DIR": "/x"})
+    check("Q11 a secure-storage dir wins over the config dir, with no fallback",
+          got == [quota._suffixed("/y")] and got != [quota._suffixed("/x")], got)
+    got = quota.keychain_services(
+        {"CLAUDE_CONFIG_DIR": os.path.expanduser("~/.claude")})
+    check("Q11 the default dir exported explicitly tries its suffix, then the default",
+          len(got) == 2 and got[0] != default and got[1] == default, got)
+    decomposed = u"/tmp/cafe\u0301"
+    check("Q11 the dir is NFC-normalised before hashing, as Claude does",
+          quota._suffixed(decomposed) == quota._suffixed(u"/tmp/caf\u00e9"))
+
+
+def test_q12_the_credentials_file_follows_the_profile():
+    home = os.path.expanduser("~/.claude/.credentials.json")
+    check("Q12 no profile variable reads ~/.claude",
+          quota.credentials_file({}) == home, quota.credentials_file({}))
+    got = quota.credentials_file({"CLAUDE_CONFIG_DIR": "/x"})
+    check("Q12 a config dir reads its own file", got == "/x/.credentials.json", got)
+    got = quota.credentials_file({"CLAUDE_SECURESTORAGE_CONFIG_DIR": "/y",
+                                  "CLAUDE_CONFIG_DIR": "/x"})
+    check("Q12 a secure-storage dir wins", got == "/y/.credentials.json", got)
+    got = quota.credentials_file({"CLAUDE_SECURESTORAGE_CONFIG_DIR": "",
+                                  "CLAUDE_CONFIG_DIR": "/x"})
+    check("Q12 an empty secure-storage dir means ~/.claude", got == home, got)
+
+
+def test_q13_one_account_never_reads_another_accounts_cache():
+    """A /login mid-session must be seen by the very next call."""
+    other = quota.fingerprint("another-account-token")
+    check("Q13 two tokens have two fingerprints", other != FP)
+    old = quota.CACHE_OVERRIDE
+    quota.CACHE_OVERRIDE = None
+    try:
+        check("Q13 two accounts get two cache files",
+              quota.cache_path(FP) != quota.cache_path(other))
+    finally:
+        quota.CACHE_OVERRIDE = old
+
+    # One shared path, as the override gives: the fingerprint inside still rules.
+    d = tempfile.mkdtemp(prefix="quota-")
+    old = quota.CACHE_OVERRIDE
+    try:
+        quota.CACHE_OVERRIDE = os.path.join(d, "c.json")
+        quota.store(BEFORE, FP)
+        check("Q13 the owner reads it", quota.cached(FP)[0] is not None)
+        check("Q13 another account does not", quota.cached(other)[0] is None)
+        check("Q13 nor as the stale fallback",
+              quota._read_cache(other)[0] is None)
+    finally:
+        quota.CACHE_OVERRIDE = old
+
+    # End to end: account A's 92% must not gate account B. B's token is fake, so
+    # the real read fails and the honest answer is SKIP, never A's figure.
+    rc, out = run("--gate", "50", "--json", KTKIT_QUOTA_CACHE=seeded_cache(92),
+                  CLAUDE_CODE_OAUTH_TOKEN="another-account-token")
+    check("Q13 a switched account is not gated on the previous one's figure",
+          rc == 0 and '"SKIP"' in out and '"percent"' not in out, out[:300])
+    rc, out = run("--json", KTKIT_QUOTA_CACHE=seeded_cache(92),
+                  CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+    check("Q13 the output names the account the figure belongs to",
+          FP in out and TOKEN not in out, out[:300])
+
+
+def test_q14_no_token_is_skip_even_with_a_cache():
+    empty = tempfile.mkdtemp(prefix="quota-profile-")
+    e = {"KTKIT_QUOTA_CACHE": seeded_cache(92), "CLAUDE_CODE_OAUTH_TOKEN": "",
+         "ANTHROPIC_OAUTH_TOKEN": "", "CLAUDE_CONFIG_DIR": empty}
+    e.pop("CLAUDE_SECURESTORAGE_CONFIG_DIR", None)
+    rc, out = run("--gate", "50", **e)
+    check("Q14 a profile with no login reports SKIP and never blocks",
+          rc == 0 and "SKIP" in out and "QUOTA-GATE" not in out, out[:300])
 
 
 def test_q7_help_lists_the_flags():

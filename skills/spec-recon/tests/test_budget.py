@@ -70,8 +70,14 @@ RELEVANCE = os.path.join(ROOT, "skills", "spec-recon", "scripts", "relevance.py"
 
 sys.path.insert(0, os.path.join(ROOT, "skills", "spec-recon", "scripts"))
 import relevance                                               # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import quota                                                   # noqa: E402
 
 failures = []
+
+# The account every seeded quota cache belongs to. See `seeded_quota`.
+QUOTA_TOKEN = "test-token-not-real"
+QUOTA_FP = quota.fingerprint(QUOTA_TOKEN)
 
 
 def check(name, cond, detail=""):
@@ -85,6 +91,8 @@ def check(name, cond, detail=""):
 def run(script, *args, **env):
     e = dict(os.environ)
     e.update(env)
+    if "KTKIT_QUOTA_CACHE" in env:
+        e["CLAUDE_CODE_OAUTH_TOKEN"] = QUOTA_TOKEN
     p = subprocess.Popen([sys.executable, script] + list(args),
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e)
     out, _ = p.communicate()
@@ -94,9 +102,11 @@ def run(script, *args, **env):
 def seeded_quota(percent, minutes=120):
     """A quota cache file that fixes the window for the test.
 
-    `quota.py` consults its cache before doing anything else, and `budget.py`
-    inherits the environment when it calls it. Returns the path, to be passed as
-    `KTKIT_QUOTA_CACHE`.
+    `budget.py` inherits the environment when it calls `quota.py`. Returns the
+    path, to be passed as `KTKIT_QUOTA_CACHE`. The cache is keyed by account, so
+    the file carries the fingerprint of `QUOTA_TOKEN` and `run` exports that token:
+    without it, `quota.py` would resolve the developer's real login, miss this
+    fixture, and read a live percentage.
 
     This used to seed `$HOME/.claude/`, which worked only while the cache path
     was derived from `HOME`. When the cache moved to the temp directory -- because
@@ -112,7 +122,7 @@ def seeded_quota(percent, minutes=120):
     path = os.path.join(d, "c.json")
     resets = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
     io.open(path, "w", encoding="utf-8").write(_json.dumps({
-        "at": _time.time(),
+        "at": _time.time(), "fp": QUOTA_FP,
         "payload": {"limits": [{"kind": "session", "percent": percent,
                                 "severity": "normal", "is_active": True,
                                 "resets_at": resets}]}}))

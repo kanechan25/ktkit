@@ -50,7 +50,16 @@ CHECKPOINT = os.path.join(SKILL, "scripts", "checkpoint.py")
 WATCH = os.path.join(SKILL, "scripts", "window_watch.py")
 BUDGET = os.path.join(ROOT, "scripts", "budget.py")
 
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import quota                                                   # noqa: E402
+
 failures = []
+
+# The quota cache is keyed by account: every seeded window belongs to this
+# token, and `env` exports it, or `quota.py` would resolve the real login,
+# miss the fixture and read a live percentage.
+QUOTA_TOKEN = "test-token-not-real"
+QUOTA_FP = quota.fingerprint(QUOTA_TOKEN)
 
 
 def check(name, cond, detail=""):
@@ -69,11 +78,12 @@ def seed(cache, session=None, weekly=None, rows=True):
         limits = [{"kind": "session", "percent": session, "resets_at": later},
                   {"kind": "weekly_all", "percent": weekly, "resets_at": later}]
     with io.open(cache, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"at": time.time(), "payload": {"limits": limits}}))
+        fh.write(json.dumps({"at": time.time(), "fp": QUOTA_FP,
+                             "payload": {"limits": limits}}))
 
 
 def env(cache):
-    e = dict(os.environ, KTKIT_QUOTA_CACHE=cache)
+    e = dict(os.environ, KTKIT_QUOTA_CACHE=cache, CLAUDE_CODE_OAUTH_TOKEN=QUOTA_TOKEN)
     e.pop("CLAUDE_PLUGIN_ROOT", None)
     return e
 
