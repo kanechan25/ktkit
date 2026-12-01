@@ -1038,6 +1038,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 6.10.1 — quota reads the account the session is signed in to
+
+**Fix for `scripts/quota.py`** and everything that gates on it (`budget.py --quota-gate`, `/ktkit:chain`'s window watch). Under Orca, `cswap run` or any `CLAUDE_CONFIG_DIR`, it used to read the default profile's keychain item and so reported another account's percentage. It now reads the item Claude Code itself uses for that profile, re-reads the token on every call, and keys its cache by an account fingerprint, so a `/login` mid-session is seen by the next call. Output gains `account_fp`; with no token for the profile it reports `SKIP` instead of a cached figure.
+
 ### Upgrading to 6.10.0 — raise-issue writes without a confirm gate
 
 **Behaviour change for `/ktkit:raise-issue`.** It no longer asks you to approve the slug, and the S5b gate — replay the problem, block until you answer `đúng` — is gone. The file is written straight into its directory and the ten-line replay is printed afterwards at S7, with every `[LOCATED]`, `[UNVERIFIED]` and `[VERIFIED-ALIAS]` line; if it misread the problem, re-raise into the same folder. `--no-ask` now means nothing is asked at all. The front matter no longer carries `confirmed_by_ops`.
