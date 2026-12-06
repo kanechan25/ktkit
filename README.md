@@ -1035,6 +1035,12 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 7.1.0 — quota-handoff, for any session
+
+**New skill `/ktkit:quota-handoff`.** It tracks the subscription windows of the account a session is signed in to right now — read from the credential the session's own profile holds, so a session moved from one account to another with `/login` is tracked on whichever it is spending — pauses the work cleanly before a window fills, and carries on when the window resets or the session is signed in to an account with room. It needs neither prerequisite and runs only when typed.
+
+**Four new hooks** (`UserPromptSubmit`, `PreToolUse` on `Agent|Task`, `PostToolUse`, `Stop`) run in every session. A session that never ran the skill pays one interpreter start per event and gets no output; the bare call, `check`, `status` and `off` are answered by the hook without sending the prompt. If you run `cswap run`, each cswap profile keeps its own `plugins/`: update the plugin there too, with `CLAUDE_CONFIG_DIR` pointing at the profile.
+
 ### Upgrading to 7.0.0 — no skill asks you to confirm anything
 
 **Breaking.** `confirm-with-me` is removed, and so is `/ktkit:chain --confirm`. In their place, `self-decide`: wherever a skill used to stop for a confirmation, an approval or a choice, it now rules — evidence, the strongest alternative argued at its best, a ruling with a falsifier — records the ruling in its artifact, and carries on. The SessionStart hook (`hooks/session-rules.py`, was `confirm-marker.py`) states that protocol instead of the marker rule; a `confirm with me` left in an old spec or plan is treated as a decision to rule on, not a gate.
