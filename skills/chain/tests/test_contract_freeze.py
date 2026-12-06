@@ -17,6 +17,10 @@ success -- which is worse than failing, because failing is visible.
       without anybody deciding to
   F6  the history is append-only, so what happened survives the resume
   F7  an artifact appearing or disappearing counts as drift
+  F10 a versionless record with unticked hashes is read right; --adopt with no tasks.md at all
+  F11 --adopt takes only the writer's newlines at the seam; extending the last frozen line is not an append
+  F9  a record without digest_version is checked with raw bytes, as it was frozen
+  F8  a ticked checkbox in tasks.md is progress, not drift; other edits and appends still are
 
 F5 is the quiet one. Every other failure here is loud; that one looks like
 tidying up, and it silently replaces the contract the block existed to defend.
@@ -204,6 +208,111 @@ def test_f7_an_artifact_appearing_or_vanishing_is_drift():
         rc, out = run("--base", base, "--check")
         check("F7 an artifact vanishing counts too", rc == 3, out)
         check("F7 and is reported as deleted", "(deleted)" in out, out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_f8_ticking_a_task_is_progress_not_drift():
+    d, base, feat = sandbox()
+    try:
+        tasks = os.path.join(feat, "tasks.md")
+        io.open(tasks, "w", encoding="utf-8").write("- [ ] T01 a\n- [ ] T02 b\n")
+        run("--base", base, "--dir", feat, "--freeze")
+        io.open(tasks, "w", encoding="utf-8").write("- [X] T01 a\n- [x] T02 b\n")
+        rc, out = run("--base", base, "--check")
+        check("F8 ticking tasks off is not drift", rc == 0, out)
+        io.open(tasks, "w", encoding="utf-8").write("- [X] T01 a\n- [x] T02 b changed\n")
+        rc, out = run("--base", base, "--check")
+        check("F8 changing a task's text still is", rc == 3 and "tasks.md" in out, out)
+        io.open(tasks, "w", encoding="utf-8").write("- [X] T01 a\n- [x] T02 b\n- [ ] T03 c\n")
+        rc, out = run("--base", base, "--check")
+        check("F8 an append is drift until the run adopts it", rc == 3, out)
+        rc, out = run("--base", base, "--adopt")
+        check("F8 a bare --adopt is refused, naming both kinds", rc == 2 and "--adopt sync" in out and "--adopt append" in out, out)
+        rc, out = run("--base", base, "--adopt", "sync")
+        check("F8 --adopt sync refuses an append (that is step 07's write)", rc == 3 and "tasks.md" in out, out)
+        rc, out = run("--base", base, "--adopt", "append")
+        check("F8 --adopt append takes the appended tasks", rc == 0, out)
+        spec = os.path.join(feat, "spec.md")
+        io.open(spec, "a", encoding="utf-8").write("<!-- chain:begin -->\nsynced\n<!-- chain:end -->\n")
+        rc, out = run("--base", base, "--adopt", "append")
+        check("F8 --adopt append refuses a sync-back block (that is step 06's write)", rc == 3 and "spec.md" in out, out)
+        rc, out = run("--base", base, "--adopt", "sync")
+        check("F8 --adopt sync takes the sync-back block", rc == 0, out)
+        rc, out = run("--base", base, "--check")
+        check("F8 after both adoptions the tree is unchanged", rc == 0, out)
+        io.open(os.path.join(feat, "plan.md"), "w", encoding="utf-8").write("plan v2\n")
+        rc, out = run("--base", base, "--adopt", "sync")
+        check("F8 --adopt refuses an edit that is not the workflow's own", rc == 3 and "plan.md" in out, out)
+        io.open(os.path.join(feat, "plan.md"), "w", encoding="utf-8").write("plan v1\n")
+        io.open(spec, "a", encoding="utf-8").write("a new requirement\n")
+        rc, out = run("--base", base, "--adopt", "sync")
+        check("F8 --adopt sync refuses spec text outside the block", rc == 3 and "spec.md" in out, out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_f9_a_record_frozen_by_an_older_plugin_is_checked_its_way():
+    d, base, feat = sandbox()
+    try:
+        tasks = os.path.join(feat, "tasks.md")
+        io.open(tasks, "w", encoding="utf-8").write("- [X] T01 a\n")
+        run("--base", base, "--dir", feat, "--freeze")
+        s = state(base)
+        import hashlib
+        s.pop("digest_version", None)
+        s.pop("core", None)
+        s["artifacts"]["tasks.md"] = hashlib.sha256(open(tasks, "rb").read()).hexdigest()
+        io.open(os.path.join(base, "contract.json"), "w", encoding="utf-8").write(json.dumps(s))
+        rc, out = run("--base", base, "--check")
+        check("F9 an old record over an unchanged file is not drift", rc == 0, out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_f10_versionless_records_of_both_shapes_and_no_tasks():
+    d, base, feat = sandbox()
+    try:
+        tasks = os.path.join(feat, "tasks.md")
+        io.open(tasks, "w", encoding="utf-8").write("- [X] T01 a\n")
+        run("--base", base, "--dir", feat, "--freeze")
+        s = state(base)
+        s.pop("digest_version", None)
+        io.open(os.path.join(base, "contract.json"), "w", encoding="utf-8").write(json.dumps(s))
+        rc, out = run("--base", base, "--check")
+        check("F10 a versionless record holding the unticked digest is not drift", rc == 0, out)
+        os.remove(tasks)
+        run("--base", base, "--block", "--reason", "x")
+        run("--base", base, "--resume", "--affected", "T01")
+        rc, out = run("--base", base, "--adopt", "append")
+        check("F10 --adopt append with no tasks.md before or after does not crash", rc == 0, out)
+        rc, out = run("--base", base, "--adopt", "sync")
+        check("F10 --adopt sync with no tasks.md before or after does not crash", rc == 0, out)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_f11_adopt_takes_only_the_writers_bytes():
+    d, base, feat = sandbox()
+    try:
+        spec = os.path.join(feat, "spec.md")
+        io.open(spec, "w", encoding="utf-8").write("intro\n\n<!-- chain:begin -->\nold\n<!-- chain:end -->\n   indented line\n")
+        run("--base", base, "--dir", feat, "--freeze")
+        io.open(spec, "w", encoding="utf-8").write("intro\n\n<!-- chain:begin -->\nnew\n<!-- chain:end -->\nindented line\n")
+        rc, out = run("--base", base, "--adopt", "sync")
+        check("F11 spaces removed after the block are not the writer's", rc == 3, out)
+        tasks = os.path.join(feat, "tasks.md")
+        d2, base2, feat2 = sandbox()
+        tasks2 = os.path.join(feat2, "tasks.md")
+        io.open(tasks2, "w", encoding="utf-8").write("- [ ] T01 original")
+        run("--base", base2, "--dir", feat2, "--freeze")
+        io.open(tasks2, "w", encoding="utf-8").write("- [ ] T01 original BUT REPLACED\n")
+        rc, out = run("--base", base2, "--adopt", "append")
+        check("F11 a last line extended is not an appended task", rc == 3 and "extended" in out, out)
+        io.open(tasks2, "w", encoding="utf-8").write("- [ ] T01 original\n- [ ] T02 new\n")
+        rc, out = run("--base", base2, "--adopt", "append")
+        check("F11 a task appended after a line without a newline is adopted", rc == 0, out)
+        shutil.rmtree(d2, ignore_errors=True)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

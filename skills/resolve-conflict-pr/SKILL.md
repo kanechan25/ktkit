@@ -1,7 +1,7 @@
 ---
 name: resolve-conflict-pr
 description: "Resolve the merge conflicts of an EXISTING pull request against its base branch and push the result back to the PR, without touching the branch you have checked out. Triggers '/ktkit:resolve-conflict-pr <#N|url>', 'PR này đang bị conflict, fix đi', 'merge dev vào PR này', 'resolve conflict cho PR', 'this PR has conflicts with its base'. Reads the PR's head and base from the forge, never from the local checkout. Works in a detached temporary worktree, merges the base into the head, explains why each hunk conflicts from the commits on both sides, and resolves it by taking one side, both, or a rewrite that keeps both intents. Proves with a script that no line either side added was lost, runs the repository's own verify command, then commits and pushes with a plain push. Never stops to ask: when the two sides contradict each other's intent it rules per /ktkit:self-decide and records why. Never rebases, never force-pushes, never creates a branch."
-argument-hint: "<#N | url> [--report [<file.md>]] [--dry-run]"
+argument-hint: "<#N | url> [--report [<file.md>]] [--dry-run] [--dispatch]"
 user-invocable: true
 ---
 
@@ -38,11 +38,13 @@ touched** — you can run it while standing on any branch, with uncommitted work
 /ktkit:resolve-conflict-pr <#N | url>
     [--report [<file.md>]]   also write the resolution table to a file
     [--dry-run]              resolve and verify, then stop: no commit, no push
+    [--dispatch]             decided hunks go to the conflict-resolver slot (see §Step 6)
 ```
 
 | Flag | What it actually means |
 |---|---|
 | `--report` | Off by default — the result is printed in the chat and nothing is written. Bare: `<repo-root>/.claude/claude/resolve-conflict-pr/pr-<N>-<head>.conflict.md`, where `<head>` is the head branch name verbatim, so `feat/x/y` becomes the directories `pr-<N>-feat/x/` and the file `y.conflict.md`. With a path, that path verbatim. |
+| `--dispatch` | Off by default. Sends each hunk whose resolution is decided to the `conflict-resolver` slot's agent on its cell (§Step 6, "Who writes a decided hunk"); the lead keeps rulings, gates and every git write. On without the flag when the repository's roster has its own conflict-resolver agent. |
 | `--dry-run` | Runs §Step 1–8, prints everything, and leaves the worktree in place with its path printed so you can inspect it. Nothing is committed, nothing is pushed. |
 
 No PR argument → STOP and ask for one. The current branch is never assumed to be the PR's.
@@ -136,6 +138,8 @@ Then read each hunk's three versions (ours / base / theirs) and give it **exactl
 
 A file deleted on one side and modified on the other (`DU`/`UD`) is **intent** unless the deleting
 side's commit says where the code moved — then it is **convergent**: apply the change at the new home.
+
+**Who writes a decided hunk** (A18, `references/models.md`, "`resolve-conflict-pr` — hunks in the `conflict-resolver` slot"). By default, you — as before. When `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py" resolve --slot conflict-resolver --repo <repo-root>` names the repository's own agent, or the user passed `--dispatch`, a hunk whose resolution is already decided goes to that agent, one hunk per brief — the file, the three versions, the class, the resolution, the commits behind each side — on the cell `middle.write` for `one-sided` and `additive`, `senior` for `convergent` and for an `intent` hunk once §Step 7 has ruled it. Each call carries the `pass:` line of `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" resolve --cell <that cell> --agent-type <that agent> --repo <root>` (with `--declared-effort` for a project agent). The agent edits that file in `$WT` and runs no git command. `generated` hunks, the rulings, the three gates of §Step 8, every `git add`, the commit and the push stay with you.
 
 ## Step 7 — Intent conflicts: rule, do not ask
 

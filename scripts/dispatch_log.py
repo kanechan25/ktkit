@@ -27,6 +27,37 @@ So this script makes it visible. The lead writes each agent's payload here
     dispatch_log.py --base <dir> --agent <name> --wave N --payload-stdin
     dispatch_log.py --base <dir> --report          -> rewrite dispatch.md
 
+**A dispatch with a cell is registered, not only measured.** With `--cell` the
+script also gives the dispatch a unique key, records the cell and the profile in
+force, and prints the line that must open the agent's prompt:
+
+    ktkit-cell: junior key=d-20261206T101502-3fa9 run=/abs/path/to/chain-dir
+
+`hooks/model-record.py` reads that line when the agent finishes and records the
+model and effort it really ran on, but only into a run directory whose
+`dispatch.jsonl` already holds that key -- a prompt cannot make the hook write
+anywhere else. The key is what joins the hook's record, the agent's transcript
+and this row; two dispatches of the same agent in one wave keep their own keys.
+
+    dispatch_log.py --base <dir> --agent <name> --wave N --cell <cell> --payload-file <path>
+
+It then prints a second line, `pass: ...`, saying exactly which of `model` and
+`effort` the Agent call carries: both for ktkit's own agents and the built-ins;
+for an agent a project, the user or another plugin wrote, never the model -- its
+owner chose it -- and the cell's effort only when its file declares none
+(references/models.md, R18). `--agent-type` names the agent dispatched when it
+differs from `--agent`; its owner is looked up in the run's `agents.json`.
+
+Every registration says `"require": true`: since every labelled dispatch, the
+step-05 worker included, carries what its `pass:` line says, `hooks/model-gate.py`
+also refuses one that leaves out a field its tier must carry. A task raised one
+cell after two failures is registered with `--escalated-from <the cell it left>`,
+so the cost of a raise can be read per dispatch.
+
+`--engine codex` registers a dispatch the lead runs through `codex exec`
+(`scripts/route.py one`): the key and the codex pair are recorded, no hook is
+involved, and `cost_log.py codex --key <key>` reads the rollout afterwards.
+
 ⭐ **This does not optimise anything.** It measures. The next run's `dispatch.md`
 answers whether the payload is the missing term, and only then is there a
 defensible way to cut it -- a cut aimed at a term nobody has sized is how the
@@ -35,22 +66,54 @@ tool-call cap got proposed on the strength of a quadratic the data later refused
 Stdlib only, Python 3.9.
 """
 import argparse
+import binascii
 import io
 import json
 import os
+import re
 import sys
 import time
+
+try:
+    import fcntl
+except ImportError:                       # not on this platform: registration runs unlocked
+    fcntl = None
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 LEDGER = "dispatch.jsonl"
 RENDER = "dispatch.md"
 CHARS_PER_TOKEN = 4.0
 
 
-def append(base, row):
+KEY = re.compile(r"\A[A-Za-z0-9._-]{1,80}\Z")
+
+
+def append(base, row, unique_key=None):
+    """Append one row; with `unique_key`, refuse a key the ledger already holds. Returns False on a duplicate."""
     if not os.path.isdir(base):
         os.makedirs(base)
-    with io.open(os.path.join(base, LEDGER), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    with io.open(os.path.join(base, LEDGER), "a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            if unique_key is not None:
+                fh.seek(0)
+                for line in fh:
+                    if unique_key in line:
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(d, dict) and d.get("key") == unique_key:
+                            return False
+            fh.seek(0, os.SEEK_END)
+            fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+            fh.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    return True
 
 
 def rows(base):
@@ -62,9 +125,11 @@ def rows(base):
         line = line.strip()
         if line:
             try:
-                out.append(json.loads(line))
+                d = json.loads(line)
             except ValueError:
-                pass
+                continue
+            if isinstance(d, dict):
+                out.append(d)
     return out
 
 
@@ -82,7 +147,7 @@ def costs(base):
             d = json.loads(line)
         except ValueError:
             continue
-        if d.get("kind") != "agent":
+        if not isinstance(d, dict) or d.get("kind") != "agent":
             continue
         tt = d.get("tokens_total")
         if tt is None:
@@ -90,6 +155,13 @@ def costs(base):
             tt = (ti or 0) + (to or 0) if (ti is not None or to is not None) else None
         out[d.get("agent")] = {"tokens": tt, "calls": d.get("tool_calls")}
     return out
+
+
+def pass_line(base, agent, resolved):
+    """What the Agent call carries: R18 decided once, in dispatch_label, for this line and for the gate."""
+    import dispatch_label
+    tier, declared = dispatch_label.agent_tier(base, agent)
+    return dispatch_label.pass_text(tier, declared, agent, resolved)
 
 
 def render(base):
@@ -116,7 +188,7 @@ def render(base):
             "| Payload tokens | %s | [derived] |" % n(tot_chars / CHARS_PER_TOKEN),
             ""]
 
-    paired = [r for r in rs if cs.get(r["agent"], {}).get("calls")]
+    paired = [r for r in rs if r.get("agent") and cs.get(r["agent"], {}).get("calls")]
     if paired:
         out += ["## Payload against spend", "",
                 "⭐ The column that matters is the last one: a subagent's prompt is re-sent on",
@@ -170,6 +242,19 @@ def main(argv=None):
                     help="how agents.py chose it: map, auto, lead, default or off")
     ap.add_argument("--keep", action="store_true",
                     help="store the payload text alongside its size")
+    ap.add_argument("--cell", default=None,
+                    help="the cell this dispatch is labelled with; registers a key and prints the label line")
+    ap.add_argument("--key", default=None, help="use this key instead of generating one (with --cell)")
+    ap.add_argument("--repo", default=None, help="the repository, for the profile in force (with --cell)")
+    ap.add_argument("--profile", default=None, help="the invocation's --profile override, if any (with --cell)")
+    ap.add_argument("--data", default=None, help="the plugin data directory, for the switch (with --cell)")
+    ap.add_argument("--task", default=None, help="the task, question or slice this dispatch serves (with --cell)")
+    ap.add_argument("--attempt", default=None, help="the attempt or ordinal of this dispatch for that task (with --cell)")
+    ap.add_argument("--slot", default=None, help="the slot agents.py resolved for this dispatch (with --cell)")
+    ap.add_argument("--engine", default="claude", choices=("claude", "codex"),
+                    help="the engine that runs it (with --cell); codex is run by the lead through route.py")
+    ap.add_argument("--escalated-from", default=None, dest="escalated_from",
+                    help="the cell this task left after two failures, when this attempt is a raise (with --cell)")
     ap.add_argument("--report", action="store_true", help="rewrite dispatch.md")
     a = ap.parse_args(argv)
 
@@ -203,11 +288,59 @@ def main(argv=None):
         row["source"] = a.source
     if a.keep and text is not None:
         row["payload"] = text
-    append(a.base, row)
+    label = None
+    if a.engine != "claude" and not a.cell:
+        print("NO-CELL  --engine %s needs --cell: a Codex call is recorded against its key and cell" % a.engine)
+        return 2
+    if a.cell:
+        import models
+        if a.cell not in models.CELLS:
+            print("UNKNOWN-CELL  %s (one of %s)" % (a.cell, ", ".join(models.CELLS)))
+            return 2
+        key = a.key or "d-%s-%s" % (time.strftime("%Y%m%dT%H%M%S"), binascii.hexlify(os.urandom(4)).decode())
+        if not KEY.match(key):
+            print("BAD-KEY  %r -- a key is 1-80 letters, digits, `.`, `_` or `-`" % key)
+            return 2
+        if a.escalated_from is not None and a.escalated_from not in models.CELLS:
+            print("UNKNOWN-CELL  --escalated-from %s (one of %s)" % (a.escalated_from, ", ".join(models.CELLS)))
+            return 2
+        prof = None
+        if a.profile is not None:
+            prof = models.parse_profile(a.profile)
+            if prof is None:
+                print("BAD-PROFILE  %r -- a profile is 1 or 2" % a.profile)
+                return 2
+        ctx = models.Context(a.repo, prof, a.data)
+        try:
+            resolved = ctx.resolve(a.cell, a.engine)
+        except KeyError as exc:
+            print("NO-CELL  %s" % exc.args[0])
+            return 2
+        row.update({"key": key, "cell": resolved["cell"], "engine": a.engine,
+                    "profile": resolved["profile"], "profile_source": resolved.get("profile_source") or "flag",
+                    "configured": {"model": resolved["model"], "effort": resolved["effort"],
+                                   "source": resolved["source"]},
+                    "task": a.task, "attempt": a.attempt, "slot": a.slot, "repo": ctx.repo, "data": ctx.data,
+                    "require": a.engine == "claude"})
+        if a.escalated_from:
+            row["escalated_from"] = a.escalated_from
+        label = "ktkit-cell: %s key=%s run=%s" % (resolved["cell"], key, os.path.realpath(a.base))
+        if a.engine == "codex":
+            label += ("\npass: nothing to the Agent tool -- engine codex: the model and effort travel in the "
+                      "`codex exec` command `route.py one` prints (%s · %s)" % (resolved["model"], resolved["effort"]))
+        else:
+            label += "\n" + pass_line(a.base, a.agent_type or a.agent, resolved)
+        if not append(a.base, row, unique_key=key):
+            print("DUPLICATE-KEY  %s is already registered in this run" % key)
+            return 2
+    else:
+        append(a.base, row)
     render(a.base)
     print("DISPATCH  %s · wave %s · %s chars (~%s tokens [derived])"
           % (a.agent, a.wave, format(chars, ","),
              format(int(chars / CHARS_PER_TOKEN), ",")))
+    if label:
+        print(label)
     return 0
 
 

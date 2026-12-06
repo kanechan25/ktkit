@@ -26,7 +26,10 @@ Two lessons are wired into this file and must not be undone:
 
 Usage
     preflight.py --groups runtime,write,read,vcs,forge,artifacts,speckit,superpowers,
-                          testcmd,mcp [options]
+                          testcmd,mcp,executor [options]
+
+    `executor` makes one real Codex call and is never in a default group: ask for
+    it only once a mode that uses the codex engine has been chosen.
 
     --out <dir>        directory the run will write to (group: write)
     --inputs <p> [..]  paths the run will read (group: read)
@@ -53,6 +56,7 @@ today and will not tomorrow. It never blocks either, and it exists so an upgrade
 that is about to be required is visible before it becomes a FAIL.
 """
 import argparse
+import io
 import json as jsonlib
 import os
 import re
@@ -60,7 +64,7 @@ import subprocess
 import sys
 
 GROUPS = ("runtime", "write", "read", "vcs", "forge",
-          "artifacts", "speckit", "superpowers", "testcmd", "mcp")
+          "artifacts", "speckit", "superpowers", "testcmd", "mcp", "executor")
 
 # Every skill in this plugin writes its artifacts here, and nowhere else. The
 # path is a rule, not a discovery: a repository that does not have the directory
@@ -594,6 +598,87 @@ def check_mcp():
                    "by hand, its tool would have a different name")]
 
 
+PROFILE = [None]                            # the run's --profile, set by main()
+
+
+def check_executor(repo, out_dir=None):
+    """One minimal, read-only Codex call under a role contract, before any task is handed to Codex.
+
+    Never FAIL: the default engine is claude, so a Codex that cannot run is a SKIP,
+    and the caller keeps every task on claude and says so in one chat line. Every
+    attempt writes files of its own, so an old reply can never pass for a new one,
+    and PASS needs both a reply under the contract and a `thread_id` in the stream.
+    The call's --json stream is kept, so `cost_log.py codex` can record it as the
+    run's first Codex reading.
+    """
+    try:
+        return _check_executor(repo, out_dir)
+    except Exception as exc:                                     # noqa: BLE001
+        return [Result("SKIP", "codex executor", "the check itself failed (%s: %s) -- engine claude"
+                       % (exc.__class__.__name__, str(exc)[:120]))]
+
+
+def stream_thread(path):
+    """The `thread_id` of the `thread.started` event in a `codex exec --json` stream, or None."""
+    for line in io.open(path, encoding="utf-8", errors="replace"):
+        try:
+            ev = jsonlib.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and ev.get("type") == "thread.started" and isinstance(ev.get("thread_id"), str) \
+                and ev["thread_id"]:
+            return ev["thread_id"]
+    return None
+
+
+def _check_executor(repo, out_dir):
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, here)
+    if not have("codex"):
+        return [Result("SKIP", "codex executor", "codex not on PATH -- every task stays on engine claude")]
+    try:
+        import models
+        import route
+        r = models.Context(repo, PROFILE[0]).resolve("junior", "codex")
+        body = route.contract("resolver")
+    except Exception as exc:                                     # noqa: BLE001
+        return [Result("SKIP", "codex executor", "cannot compose the call: %s -- engine claude" % exc)]
+    parent = out_dir if out_dir and os.path.isdir(out_dir) else None
+    where = tempfile.mkdtemp(prefix="executor-preflight-", dir=parent)
+    stream, last = os.path.join(where, "stream.jsonl"), os.path.join(where, "last.txt")
+    brief = (body + "\n---\n\ntask: preflight · cell: junior · engine: codex\n" + route.RULES + "\n"
+             + route.REPLY_LINE + "\n\nQuestion: what is the name of the repository's top-level directory?\n"
+             "Paths you may read: none -- answer EXTERNAL when no line of the repository states it.\n")
+    argv = models.codex_argv(r["model"], r["effort"], repo, last, "read-only")
+    try:
+        with open(stream, "w") as fh:
+            p = subprocess.run(argv, input=brief, stdout=fh, stderr=subprocess.PIPE, text=True, timeout=300)
+        err = p.stderr or ""
+        rc = p.returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [Result("SKIP", "codex executor", "codex did not run: %s -- engine claude" % exc.__class__.__name__)]
+    if "Operation not permitted" in err:
+        return [Result("SKIP", "codex executor", "codex cannot start inside the Bash sandbox -- run this group "
+                       "outside it; until then engine claude")]
+    if rc != 0:
+        first = next((l for l in err.splitlines() if l.strip()), "no message")
+        return [Result("SKIP", "codex executor", "codex exit %d: %s -- engine claude" % (rc, first[:160]))]
+    try:
+        reply = io.open(last, encoding="utf-8", errors="replace").read() if os.path.isfile(last) else ""
+        thread = stream_thread(stream)
+    except OSError as exc:
+        return [Result("SKIP", "codex executor", "cannot read the call's output (%s) -- engine claude" % exc)]
+    if not thread:
+        return [Result("SKIP", "codex executor", "the stream carries no thread_id, so no rollout can prove the "
+                       "call -- engine claude")]
+    if not route.check("resolver", reply):
+        return [Result("SKIP", "codex executor", "the reply did not follow the role contract (%r) -- engine claude"
+                       % reply.strip()[:80])]
+    return [Result("PASS", "codex executor", "%s · %s answered under the resolver contract; stream %s"
+                   % (r["model"], r["effort"], stream))]
+
+
 CHECKS = {
     "runtime": lambda a: check_runtime(),
     "write": lambda a: check_write(a.out),
@@ -605,6 +690,7 @@ CHECKS = {
     "superpowers": lambda a: check_superpowers(),
     "testcmd": lambda a: check_testcmd(a.repo),
     "mcp": lambda a: check_mcp(),
+    "executor": lambda a: check_executor(a.repo, a.out),
 }
 
 
@@ -643,7 +729,10 @@ def main(argv=None):
     ap.add_argument("--repo", default=".")
     ap.add_argument("--report")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--profile", type=int, choices=(1, 2), default=None,
+                    help="the run's profile: the executor group tests that profile's Codex pair")
     a = ap.parse_args(argv)
+    PROFILE[0] = a.profile
 
     groups = [g.strip() for g in a.groups.split(",") if g.strip()]
     unknown = [g for g in groups if g not in CHECKS]

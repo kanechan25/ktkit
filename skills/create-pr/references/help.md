@@ -54,6 +54,7 @@ present is asked once, neither is a stop, and the default branch is never picked
 | `--closes` | Links every `--issue` as `Closes #N` instead. |
 | `--draft` | Opens the PR as a draft. The conflict step still runs. |
 | `--context <file>` | A hand-off file another skill wrote — `/ktkit:chain --full` passes its run's `pr-context.md`. Read in full; a missing file is a stop. |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `middle.write`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. Only drafting moves; the lead still does every forge write. |
 
 ## Where the body comes from
 

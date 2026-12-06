@@ -44,7 +44,7 @@ Rows 2 and 3 are read, **never renamed and never rewritten**: an old file stays 
 
 Under `/ktkit:chain`, `<run-dir>/agents.json` says which agent fills each slot. When the fix is worked
 in a subagent, it goes to the agent `agents.py resolve --slot worker --paths <the fix plan's files>`
-names, with the brief saying: no commit, no push, no branch. Run directly, nothing here changes.
+names, with the brief saying: no commit, no push, no branch. Run directly, there is no roster: the worker is `general-purpose`. Under `/ktkit:chain`, every registered dispatch has one key, `<task>-a<attempt>`: record the agent with `agents.py resolve --base <chain-dir> --slot <worker or reviewer> [--paths <files>] --record --key <task>-a<attempt>`, then register the dispatch with the same key — `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch_log.py" --base <chain-dir> --agent <name> --agent-type <the agent you dispatch> --wave <phase> --cell <cell> --repo <root> --data "${CLAUDE_PLUGIN_DATA}" --task <id> --attempt <n> --slot <worker or reviewer> --key <task>-a<attempt> --payload-file <prompt file>`, the attempt's cell for a worker (STEP 5: `junior` for attempts 1 and 2, `senior` for attempt 3, registered with `--escalated-from junior`), `senior` for a reviewer — and make the `ktkit-cell:` line the first line of its prompt. Every call carries what the `pass:` line says. When the chain's step 05 dispatches a task itself, this skill does not dispatch the same task again.
 
 ## ⚠️ FORMAT GATE (Soft Gate — applies to all steps below)
 
@@ -132,6 +132,9 @@ tested afterwards can only ever confirm itself.
 > Goal: fix root cause as described in the fix plan, and turn exactly one test green
 
 - Read the fix plan to understand exact files and changes required
+- **The fix is written by a dispatched worker, not by you.** Write its brief from the fix plan — the chain's five slots: the files the plan lists, the interfaces they touch, the acceptance (the STEP 4.95 test green, nothing else red), that test and its path, and the repository's verify command. The impact check and the red test stay with you, before the brief; the worker gets the brief and nothing else. Run directly, `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" resolve --cell <the attempt's cell> --agent-type general-purpose --repo <root> --data "${CLAUDE_PLUGIN_DATA}" [--profile <n>, when this run was given one]` prints the attempt's `pass:` line, and the call carries what it says (references/models.md, "Passing a cell's pair").
+- **Engine — run directly only, and only when the mode is not `claude`** (`models.py show`, or `--engine` on this invocation). Under `/ktkit:chain` step 05 routes, not this skill. With `claude`, the default, skip this. Otherwise write each attempt as an A08 task (`cell: junior` for attempts 1–2, `cell: senior` for attempt 3 — always Claude) in an `execution.yml` in the feature dir and follow "The lead's procedure for one Codex line" in references/models.md, "Routing", with `--base` the feature dir. The red test of STEP 4.95 is the lead's own work, done before any decision.
+- **A `junior` attempt gets the guard** (R3): after its verify is green, dispatch `ktkit:minimal-diff-guard` with the brief and the changed files on the `guard` cell's pair. A `VIOLATION` counts as a failed attempt, like a red test. Under `/ktkit:chain` the chain's step 05 runs this same schedule — it owns the dispatch and the counting, and this skill does not dispatch the attempt again.
 - Edit only files listed in the spec
 - Address the root cause — no symptom patches
 - No new files unless spec explicitly requires it
@@ -143,10 +146,10 @@ tested afterwards can only ever confirm itself.
 
 A fix that does not make the test green is a **failed attempt**, and attempts are counted out loud.
 
-| Failed attempts | What happens |
-| --------------- | ------------ |
-| 1 or 2 | The hypothesis was wrong, not the code. Return to a new hypothesis — ⛔ never stack a second fix on the first. |
-| **3** | ⛔ **STOP. Do not attempt a fourth.** |
+| Attempt | Worker cell | If it fails |
+| ------- | ----------- | ----------- |
+| 1 or 2 | `junior` | The hypothesis was wrong, not the code. Return to a new hypothesis — ⛔ never stack a second fix on the first. |
+| 3 | `senior` (raised from `junior`) | ⛔ **STOP. Do not attempt a fourth.** |
 
 At three, this is not a failed hypothesis — it is the wrong architecture, and one more patch buys
 another symptom somewhere else. Record it and escalate:
@@ -160,7 +163,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/deviation.py" add --contract \
     --evidence "<path:line>"
 ```
 
-Then stop and put the architectural question to the user. This is Phase 4 step 5 of
+Then stop and put the architectural question to the user. ⛔ A run on profile 2 does not try a profile-1 cell first (R10): `senior` of the profile in force is the ceiling, and the report prints the command to rerun with `--profile 1`. This is Phase 4 step 5 of
 `superpowers:systematic-debugging`, placed where the code is actually being changed rather than
 where it was diagnosed.
 

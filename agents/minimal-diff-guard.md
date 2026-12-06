@@ -2,7 +2,8 @@
 name: minimal-diff-guard
 description: Checks a finished change against the task that asked for it and reports every edit the task did not ask for, with a path:line. Read-only, runs after the worker and before any reviewer. Given the brief and the diff, never the conversation.
 tools: Read, Grep, Glob
-model: haiku
+model: sonnet
+effort: low
 color: yellow
 ---
 

@@ -132,3 +132,7 @@ the single worst thing this file could be used for.
 
 If new evidence genuinely contradicts an answered T4 row, that is not a re-decision: it is a conflict
 for step 06 to sync back and, if it changes the outcome, a new row at the next gate.
+
+## A profile change mid-run
+
+When `models.py record` prints `CHANGED` at a step boundary — the switch was flipped while the run was going — append one row saying which step saw the new profile and where it came from. Nothing settled earlier is re-opened; the row exists so that a comparison of cost or rework across that step is never made without knowing the models changed under it.

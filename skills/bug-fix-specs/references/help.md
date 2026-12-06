@@ -29,6 +29,7 @@ artifact is a fix plan, not a second spec.
 
 | Flag | Default | When you need it |
 | ---- | ------- | ---------------- |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `senior`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. |
 
 ## What you get
 

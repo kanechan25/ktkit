@@ -108,6 +108,11 @@ def index():
             seen = group
         out.append("  ktkit:%-*s  %s" % (width, name, summary))
     out += ["",
+            "On any skill:",
+            "  --profile 1|2                the model profile for that one invocation (see /ktkit:config)",
+            "  --engine claude|codex|auto   the engine mode for that one invocation (see /ktkit:config engine)",
+            "  --dispatch                   on a skill whose help lists it: run its core in a subagent on its cell",
+            "",
             "Detail for one skill:",
             "  /ktkit:<skill> --help        e.g.  /ktkit:spec-recon --help",
             "  /ktkit:help <skill>          e.g.  /ktkit:help chain",

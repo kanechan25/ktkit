@@ -178,7 +178,7 @@ def dispatch_lanes():
         if not stripped.startswith("|"):
             break
         cells = [c.strip() for c in stripped.strip("|").split("|")]
-        if len(cells) != 4 or set(cells[0]) <= set("- "):
+        if len(cells) != 5 or set(cells[0]) <= set("- "):   # lane, 01, 03, 04, 05
             continue
         out[cells[0]] = re.findall(r"`(/ktkit:[a-z-]+)`", " ".join(cells[1:]))
     return out

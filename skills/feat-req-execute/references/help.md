@@ -1,22 +1,20 @@
 <!-- group: Execute | order: 40 -->
-# ktkit:feat-req-execute — an approved spec becomes a plan, tasks, code and a record
+# ktkit:feat-req-execute — an approved plan becomes code and a record, one worker per task
 
 > ⛔ **Not an entry point.** `/ktkit:chain --nr --execute` runs this as part of the NR and CR lane, with the ledger, the budget gate and step 07's convergence check that a direct run does not get. Running it directly still works and writes the same files.
 
-Picks up where `/ktkit:feat-req-specs` stopped. It does **not** re-investigate and does **not**
-re-design: the spec is assumed approved. Plan → analyze → implement → verify → document.
+Picks up where `/ktkit:feat-req-plan` stopped. It does **not** re-investigate, re-design or re-plan: the spec, `plan.md` and `tasks.md` are assumed approved. Implement — each task by a worker dispatched with a five-slot brief, on the cell its level names, raised one cell after two failures — → verify → converge → document.
 
 ```
 /ktkit:feat-req-execute [<spec-path>]
 ```
 
-**Prerequisite:** a spec under `.claude/claude/specs/` that you have read and approved. The skill
-searches recursively — a flat file or a mirrored sub-folder both work.
+**Prerequisite:** a spec under `.claude/claude/specs/` that you have read and approved, with `plan.md` and `tasks.md` beside it from `/ktkit:feat-req-plan`. Either missing ⇒ it stops and names that skill.
 
 ## The cases
 
 ```bash
-# the ordinary case: the spec was just written and approved
+# the ordinary case: the plan was just written
 /ktkit:feat-req-execute
 
 # name the spec outright when several are in flight
@@ -46,5 +44,5 @@ The change itself, plus:
 
 ## See also
 
-`/ktkit:help feat-req-specs` — the step before. `/ktkit:help chain` with `--execute` — both, in one
+`/ktkit:help feat-req-plan` — the step before. `/ktkit:help chain` with `--execute` — both, in one
 line.

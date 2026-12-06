@@ -232,6 +232,11 @@ def test_only_two_docs_review_files_changed():
         # declared here for that reason. `check_agent_table.py` holds the column
         # to the agent files themselves.
         "skills/docs-review/references/review-team.md",
+        # Fix mode's engine paragraph (G11): with the engine mode `codex` or
+        # `auto`, the approved edits may go to Codex as one bulk-edit brief.
+        # With the default mode `claude` nothing changes. Declared here because
+        # it is a behaviour change inside the skill, behind an opt-in switch.
+        "skills/docs-review/references/fix-mode.md",
     }
     p = subprocess.Popen(["git", "-C", ROOT, "diff", "--name-only", "HEAD", "--",
                           "skills/docs-review"],

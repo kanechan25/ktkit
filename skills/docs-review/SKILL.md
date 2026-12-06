@@ -132,6 +132,10 @@ Seven rules follow from that. They are rules, not preferences:
    to find what it named.
 7. **Print nothing but the two summary lines** — see step 6.
 
+## Every dispatch is labelled — in every mode
+
+Whichever mode runs — A, B, C critique, `--team off` and its blind reviewer, and the `--fix` checks — every agent this skill dispatches is registered first and carries its cell's pair, exactly as `references/review-team.md`, "Label every dispatch with its cell", says. Critique mode and the solo loop replace steps 2–4 and may never load that file at step 2, so read that one section before the first dispatch of any mode. The solo loop's reviewer is `docs-review-solo-reviewer` (`senior`); critique mode's `claims`, `verify` and `implication` and its `failure` reviewer, and the `evidence` check `--fix` runs after editing, take the cells in that section's list. After each wave, `cost_log.py render` records it.
+
 ## Workflow (Mode A)
 
 ### 1. Inventory the sources
@@ -166,7 +170,7 @@ files and the output of their other work. Four rules, and they are rules:
 2. **Never move a file you did not create in this run.** Artifacts from an older version sitting
    beside the report stay where they are; say where they are and let the user decide.
 3. Delete nothing outside `<dir>/<base>/scratch/`, and inside it only files matching the names this
-   skill writes (`claims-*.md`, `rows-*.md`, `verdicts-*.tsv`, the stripped copy). Anything else in
+   skill writes (`claims-*.md`, `rows-*.md`, `verdicts-*.tsv`, `dispatch-*.prompt`, the stripped copy). Anything else in
    there is kept, and said out loud.
 4. **Never `rm -r` a directory you found by globbing.** Build the path from `--out`. A stray
    `checklists/` looks exactly like an audit artifact, and looking like one is not evidence.

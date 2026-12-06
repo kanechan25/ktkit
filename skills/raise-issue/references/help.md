@@ -58,6 +58,12 @@ with the searches listed · `[LOCATED path:line ← anchor "<s>" trong <area>]` 
 you have not looked · `[ASSUMED: …]` inferred, and it must say what would make it wrong ·
 `[MISSING]` no data. A bare identifier anywhere in the file is a bug.
 
+## Flags
+
+| Flag | What it does |
+| ---- | ------------ |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `middle.write`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. |
+
 ## Do not
 
 | Anti-pattern | Why |

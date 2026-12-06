@@ -75,7 +75,7 @@ def table(header_prefix, ncols):
 
 
 def dispatch_lanes():
-    return [r[0] for r in table("| Lane | 01 | 03 |", 4)]
+    return [r[0] for r in table("| Lane | 01 | 03 |", 5)]
 
 
 def source_rows():

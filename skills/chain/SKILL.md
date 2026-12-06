@@ -1,7 +1,7 @@
 ---
 name: chain
 description: "Run a requirement through analysis, spec and plan as one closed loop instead of four hand-typed commands. Takes a requirement file or a described request, routes it to one of four lanes -- BUG, CR, NR or TRIVIAL -- runs the analysis skill, then resolves the open questions that analysis deliberately did not ask -- dispatching resolver subagents and recording every answer in an append-only ledger the later phases read instead of re-deriving. Produces the same artifacts the skills always produced, at the same paths. Stops only for what a resolver cannot settle and being wrong would be expensive. Implementation is off unless --execute is passed. --full goes further: implementation, one commit per task with a body built from the run's own files, then a pull request through /ktkit:create-pr with the run's context handed over. Trigger on /ktkit:chain <file>, or when the user wants a requirement carried to a reviewed spec without driving each step."
-argument-hint: "<requirement.md | described request> [--bug|--cr|--nr|--trivial] [--feature] [--to A|B|C] [--plan yes|no] [--execute] [--full] [--pr-to <branch>] [--draft] [--lang en|ja] [--resume | --fresh] [--budget <token>] [--wind-down <pct>] [--ledger-scope run|dir] [--rounds N] [--agents auto|off|<map-file>]"
+argument-hint: "<requirement.md | described request> [--bug|--cr|--nr|--trivial] [--feature] [--to A|B|C] [--plan yes|no] [--execute] [--full] [--pr-to <branch>] [--draft] [--lang en|ja] [--resume | --fresh] [--budget <token>] [--wind-down <pct>] [--ledger-scope run|dir] [--rounds N] [--profile 1|2] [--engine claude|codex|auto] [--transport o] [--keep-open] [--challenge] [--agents auto|off|<map-file>]"
 ---
 
 # chain — one requirement in, a reviewed spec out
@@ -57,7 +57,12 @@ phase never re-asks it, and a single place where the run stops.
 | `--ledger-scope` | `run` (default) reads only this run's ledger. `dir` also reads sibling runs' `resolved.md` in the same `prompts/<rel>/`, and reports a match as **`FOREIGN` with exit 2** — a lead for a resolver, never a conclusion. A row settled last week may be stale, and a wrong `HIT` is worse than a `MISS` because the chain cites an answer to a question nobody asked now and stops looking. |
 | `--resume` | Read `manifest.md`, restart at the first row marked `missing` or `partial`. Rows marked `complete` are never re-run: their ID allocations are cited by every later row, and re-minting them repoints those citations at something else, silently. |
 | `--fresh` | Start at step 00. ⛔ Deletes nothing — the previous run directory is renamed `<base>.<timestamp>/`, and the artifacts under `analyze/`, `specs/` and `pipeline/` are left alone. |
-| `--agents` | `auto` (default) reads `<repo>/.claude/agents/*.md` at step 00 and dispatches the project's own agent wherever one fits a slot, a map file at `<repo>/.claude/claude/chain/agents.map.yml` winning when it exists. `<map-file>` names a map file elsewhere. `off` dispatches exactly what this skill dispatched before 6.9.0. Every agent the run does not use is **reported in the chat**, whatever the mode — see step 00 item 6 and `references/agents.md`. |
+| `--profile` | the switch | `1` or `2`: the model profile for this run only, passed on to every phase skill and every labelled dispatch. Without it each step reads the switch again — `/ktkit:config`. |
+| `--engine` | the switch | `claude`, `codex` or `auto`: which engine this run may route work to (references/models.md, "Routing"). `claude` routes nothing. |
+| `--transport o` | off | With `codex` or `auto`: parallel writing Codex tasks go to Orca workers instead of background `codex exec` — at most four per turn. Off unless given. |
+| `--keep-open` | off | With `--transport o`: keep each worker's chat open after it reports. |
+| `--challenge` | off | With `codex` or `auto`: Codex challenges the spec, plan or `fix.md` before step 05 (A24). Off by default. |
+| `--agents` | `auto` (default) reads the repo's `.claude/agents/*.md` and the user's `~/.claude/agents/*.md` at step 00 and dispatches the best fit for each slot — strong project match, strong user match, weak project, weak user, then the default — a map file at `<repo>/.claude/claude/chain/agents.map.yml` winning when it exists. `<map-file>` names a map file elsewhere. `off` dispatches exactly what this skill dispatched before 6.9.0. Every agent the run does not use is **reported in the chat**, whatever the mode — see step 00 item 6 and `references/agents.md`. |
 | `--rounds` | Per `/ktkit:escalation-ladder`: at most 5 resolvers per round, at most 2 rounds for one question. `--rounds` moves the second number only. |
 
 ## Layout
@@ -82,7 +87,7 @@ Artifacts stay exactly where the skills already put them. The chain adds only a 
 .claude/claude/analyze/<rel>/<base>.analyze.md              A
 .claude/claude/specs/<rel>/<base>/spec.md                   B   CR · NR
 .claude/claude/specs/<rel>/<base>/fix.md                    B   BUG
-.claude/claude/specs/<rel>/<base>/plan.md                   C   CR · NR only
+.claude/claude/specs/<rel>/<base>/plan.md · tasks.md        C   CR · NR only
 .claude/claude/implemented/<rel>/<base>.implt.md            D  (only with --execute)
 ```
 
@@ -235,12 +240,12 @@ Record the lane **and how it was decided** in `steps/00-route.md` — `flag`, `f
 `asked`. When the artifacts later turn out to be the wrong kind, that one word says whether the
 chain guessed or was told. Then initialise `resolved.md` and `manifest.md`.
 
-| Lane | 01 | 03 | 05 (only with `--execute` / `--full`) |
-| ---- | -- | -- | -- |
-| BUG | `/ktkit:rca` | `/ktkit:bug-fix-specs` | `/ktkit:bug-fix-execute` |
-| CR | `/ktkit:cr-delta` | `/ktkit:feat-req-specs` | `/ktkit:feat-req-execute` |
-| NR | `/ktkit:analyze-feat` | `/ktkit:feat-req-specs` | `/ktkit:feat-req-execute` |
-| TRIVIAL | — | — | a test-driven change, no spec |
+| Lane | 01 | 03 | 04 | 05 (only with `--execute` / `--full`) |
+| ---- | -- | -- | -- | -- |
+| BUG | `/ktkit:rca` | `/ktkit:bug-fix-specs` | — | `/ktkit:bug-fix-execute` |
+| CR | `/ktkit:cr-delta` | `/ktkit:feat-req-specs` | `/ktkit:feat-req-plan` | `/ktkit:feat-req-execute` |
+| NR | `/ktkit:analyze-feat` | `/ktkit:feat-req-specs` | `/ktkit:feat-req-plan` | `/ktkit:feat-req-execute` |
+| TRIVIAL | — | — | — | a test-driven change, no spec |
 
 **CR analyses differently from NR, and that is why it is a lane.** `/ktkit:analyze-feat` starts from
 nothing and asks what to build. A CR starts from a spec somebody approved and tasks somebody may
@@ -260,6 +265,8 @@ for the four conditions that must all hold before the lane may be named at all.
 
 Run the lane's analysis skill on the input. It writes `A` and, by design, **asks nothing**: its
 unknowns land in a table rather than in a question. Record the path in `steps/01-analyze.md`.
+
+⛔ **How a phase skill runs — 01, 03, 04 and 07 alike.** Each is one subagent on the cell `senior`. Write its prompt — `Run <the phase's skill> <its arguments>` (the lane's `/ktkit:<skill>` for 01, 03 and 04; `/speckit-converge` for 07), the run directory, the ledger path, the run's `--profile` when one was given, and the instruction to register and label its own dispatches with `--base <chain-dir>` — to a file, register it with the command under "Before every dispatch" (`--agent <skill> --agent-type general-purpose --cell senior --slot phase-<NN> --task <NN> --attempt <n>`), make the printed label the prompt's first line, and pass what its `pass:` line says. The subagent invokes the skill with the Skill tool; the lead reads only the paths and the gate block it reports. A phase run in the lead would run on the session's model instead of its cell's.
 
 ### 02 — self-clarify
 
@@ -297,7 +304,7 @@ Run the lane's spec skill, pointed at `A`, and **pass it the ledger path**. That
 ladder — the chain does not run one for it — but the ledger stops it re-asking what step 02 settled.
 
 **Then the project's spec gate, when it has one.** `agents.py resolve --base <chain-dir> --slot
-spec-gate` exit 1 ⇒ there is none; skip this paragraph. Otherwise dispatch that agent with `spec.md`
+spec-gate --record --key <key>` exit 1 ⇒ there is none; skip this paragraph. Otherwise register it with the same `--key <key>`, `--cell senior --slot spec-gate --agent-type <that agent>` (the label measures; the project's agent keeps its own model, R18) and dispatch that agent with `spec.md`
 (or `fix.md`), the ledger path and the reply format — `APPROVE`, `REJECT: <reason> — <path:line>` or
 `NEEDS-HUMAN: <question>` — checked by `check-reply --slot spec-gate`. The project declared that role a
 gate, so the chain does not overrule it:
@@ -313,33 +320,18 @@ into `steps/03-spec.md` and continue. Otherwise this is the gate. See below — 
 
 ### 04 — plan
 
-`--plan no` ⇒ skip, and say in `steps/04-plan.md` that `B` is where the chain stopped and why.
+`--plan no` ⇒ skip, and say in `steps/04-plan.md` that `B` is where the chain stopped and why. With `--execute` too, step 05 runs only when the feature dir already holds `plan.md` and `tasks.md` from an earlier `/ktkit:feat-req-plan` and holds no `runbook.ref`; otherwise it stops at its precondition, naming that skill. ⛔ A `runbook.ref` has one verdict in a chain run, whichever flags it ran with: the chain hands over — `feat-req-plan` stops before writing a plan, and `feat-req-execute` stops at its runbook fork without ruling.
 
-`--plan yes` ⇒ `/speckit-plan` writes `plan.md` in the feature dir. If `runbook.ref` is present the
-chain **stops here and hands over**: this skill does not read a runbook, does not run a command
-taken from one, and does not call the skill that produced it.
+`--plan yes` ⇒ run `/ktkit:feat-req-plan` as a phase subagent (see 01) on the feature dir with the run directory and the run's `--profile`. It is the one path that writes `plan.md` and `tasks.md` in a run: it preflights, pins the feature directory, rules on the runbook fork, runs `/speckit-plan` and `/speckit-tasks` under its speckit guard, rules on the plan gate and runs `/speckit-analyze`, writing its rulings to `steps/04-plan.md`. If `runbook.ref` is present the chain **stops here and hands over**: this skill does not read a runbook, does not run a command taken from one, and does not call the skill that produced it.
 
-⛔ **Before that call, confirm the pin — 03 writing the spec is not proof it still holds:**
-
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/speckit_pin.py" --verify --dir <feature-dir> --repo <root>
-```
-
-`/speckit-plan` runs `setup-plan.sh`, which resolves its feature directory from
-`.specify/feature.json` — one mutable pointer for the whole repository — and then copies the plan
-template over `plan.md` there. A pin aimed at an unrelated feature does not make it fail: it
-writes into **that** feature's directory and reports success, destroying whatever `plan.md` held.
-Exit 1 ⇒ repin (drop `--verify`) first. And when this feature's `plan.md` already exists as real
-content, copy it to `plan.pre-speckit.md` before the call — the template copy is unconditional and
-takes no backup. Record either action in `steps/04-plan.md`.
+⛔ **The pin is confirmed before `/speckit-plan` runs — 03 writing the spec is not proof it still holds.** `/ktkit:feat-req-plan`'s guard runs `speckit_pin.py --verify --dir <feature-dir> --repo <root>` and repins on exit 1, and copies a real `plan.md` to `plan.pre-speckit.md` before the template copy, which is unconditional and takes no backup. `/speckit-plan` resolves its feature directory from `.specify/feature.json` — one mutable pointer for the whole repository — and a pin aimed at an unrelated feature writes into **that** feature's directory and reports success. ⛔ Never call `/speckit-plan` here directly: a second path to a plan is how one run ends up with two.
 
 Anything the plan reveals that contradicts the spec is **synced back** — see below.
 
 ### 05 — implement
 
 Only with `--execute` (which `--full` implies). Runs the lane's execute skill, with the run
-directory. Its approval stops — the plan, a `/speckit-analyze` CRITICAL or HIGH finding, a
-HIGH/CRITICAL blast radius — are gates. They are "expensive if wrong", which is the definition of T4.
+directory, through STEP 8.5 — converge is step 07's, which loops back here with any task it appends, so the execute skill never converges under the chain. This step owns every worker dispatch and the counting of attempts; on the BUG lane it follows `/ktkit:bug-fix-execute`'s schedule — `junior` for attempts 1 and 2, each with the guard (R3), `senior` for attempt 3, then a hard stop — which replaces the two-failure raise below. Its approval stops — a HIGH/CRITICAL blast radius, an incomplete checklist — are gates; the plan gate and the analysis findings were step 04's. They are "expensive if wrong", which is the definition of T4.
 None of them stops: the skill reads `auto` from `<chain-dir>/gates`, settles each through `/ktkit:self-decide` — the gate's recommendation is the proposal it attacks — records the ruling under *Auto-accepted gates* in `steps/05-implement.md`, and continues.
 
 **TRIVIAL has no execute skill.** It runs `superpowers:test-driven-development` directly against the
@@ -430,7 +422,7 @@ which file states it — `package.json` `scripts.test`, a `Makefile` `test:` tar
 command is worse than no gate, because it is believed.
 
 A failing gate sends the work back to the worker. It is not a finding, not a deviation, and not
-something to note and carry forward — it is unfinished work.
+something to note and carry forward — it is unfinished work. Add one to the task's `gate_fails` in `execution.yml` before the worker gets it back.
 
 #### The brief, the worker, and the guard
 
@@ -440,17 +432,35 @@ command. ⛔ Writing every brief up front and then having a change request kill 
 third of them pays twice for the same tasks. `references/execution.md` holds the
 five slots and why each one is load-bearing.
 
+⛔ **The lead writes the brief, in both profiles.** It is the step that turns open work into closed work — a senior ruling — and it is never handed to a worker to save tokens. A brief with a slot it cannot fill is completed by the lead before any worker is dispatched; a missing slot never becomes a worker's question.
+
+**Which cell works the task** is the task's `level`, set with its tier when the brief is written (`references/execution.md`, "Level"): senior first — it touches a contract, a schema or a migration and no senior reviewer runs after it; then middle — tier R2, its `interfaces` slot links to another task, or it spans more than one subsystem; junior — tier R0 or R1, one subsystem, all five slots filled. `level: junior` → cell `junior`, `level: middle` → `middle.write`, `level: senior` → `senior`. Record it as `level:` in `execution.yml`; a `junior` task is at least tier R1 (R3).
+
 **Which agent works the task** is decided when the brief is written, from the brief's `files` slot:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py" resolve --base <chain-dir> \
-    --slot worker --paths <the brief's files, comma-separated>
+    --slot worker --paths <the brief's files, comma-separated> --record --key <task>-a<attempt>
 ```
 
 It prints `<agent>\t<source>` — the project's worker whose paths cover the task, or
 `general-purpose` when none covers all of it. Exit 3 lists equal candidates: pick from `agents.md`.
 Record both as `agent:` and `agent_source:` in `execution.yml`. A worker from the project brings its
 own rules; the brief still adds the chain's: no commit, no push, no branch — the chain commits.
+
+Register the worker with the same `--key <task>-a<attempt>`, `--agent-type <that agent> --cell <the level's cell> --slot worker --task <id> --attempt <n>`, and pass what its `pass:` line says, like every other dispatch — the gate then holds the dispatch to the agent the paths chose. Each attempt gets its own key, and the resolve is recorded again for it. 
+
+#### Engine — only when the mode is not `claude`
+
+The engine mode is `models.py show`'s, or the run's `--engine` (passed on like `--profile`). With `claude`, the plugin's default, skip this subsection: nothing is routed, no extra command runs, and nothing below is recorded. With `codex` or `auto`, follow "The lead's procedure for one Codex line" in references/models.md, "Routing" — the executor preflight once at step 00, then one `route.py plan --base <chain-dir> --group <g> --wind-down <the run's> [--transport o] [--keep-open] [--challenge] …` per `parallel_group` (the run's own flags passed on), and dispatch exactly what each JSON line says. `claude` ⇒ the worker as above, with the `agent` the line names. `codex` with `transport: x` ⇒ steps 3–7 of that procedure; `codex` with `transport: o` ⇒ "Transport `o`" in the same file, wave by wave. `done` ⇒ its last attempt passed; nothing to dispatch. A24 is a task the lead writes into `execution.yml` before the first task of step 05 when the run passes `--challenge` (`action: A24`, `of: spec.md`, `plan.md` or `fix.md`); a phase subagent never routes — a critic it needs is `/ktkit:self-decide`'s own Claude subagent. The R2 review and, on a Claude-written diff touching a contract, schema or migration, the second eye are A12 tasks decided the same way (references/models.md, "The cross layer"); `skip` ⇒ that judgement does not run. `--challenge` turns A24 on. A Codex judge's verdict goes back like the reviewer's. `hold` ⇒ the group's probe runs alone; plan the group again once it has run. `wind-down` ⇒ the wind-down. `stop` ⇒ the `senior` ceiling below. `invalid` ⇒ fix the field it names, then plan again. Write each attempt's engine and binding into its `attempts:` entry (procedure step 7), and `agent_strength:` / `agent_file:` from `agents.py resolve --json` — only in this mode.
+
+⛔ **The lead never picks an engine and never writes a `codex exec` line `route.py` did not print** — its job is to name the action right. The free gate, the guard and the reviewer run on a Codex diff exactly as on a Claude one; the commit-and-push check before the guard is the lead's (`route.py vcs`, procedure steps 3 and 6), because the guard only sees the brief and the diff.
+
+#### ⛔ Two failures on one cell raise the task one cell — never into the other profile
+
+Every attempt is appended to the task's `attempts:` in `execution.yml` — its number, cell, profile and verdict (`pass`, `gate-fail`, `guard-violation`). An attempt fails when the free gate FAILs or the guard returns `VIOLATION`. The same task failing **twice on the same cell in the same profile** — counted from `attempts:`, not from the totals — is dispatched again one cell up in that profile: `junior` → `middle.write` → `senior`. Write `escalated_from: <the cell it left>` and `escalation_reason: <the two failures, one line>` into the task's `execution.yml` entry, and register the next attempt with `--cell <the new cell> --escalated-from <the cell it left> --attempt <n>`. The counters are kept: a raise is not a reset.
+
+`senior` is the ceiling. Two failures on `senior` stop the task and the run: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/contract_freeze.py" --base <chain-dir> --block --reason "T03 failed twice on senior"`, then report it — a hard stop, like a preflight failure, with nothing to rule on. ⛔ **A run on profile 2 never borrows a cell of profile 1** (R10) — that is a spending decision the user made with the switch. The final report prints the rerun command, `/ktkit:chain <file> --resume --profile 1` (after `contract_freeze.py --base <chain-dir> --resume --affected <the task>`), when the run was on profile 2. On that rerun the task's failures count afresh on profile 1's cells, starting at its level's cell; the earlier attempts stay in `attempts:` and in the totals.
 
 ⛔ **The worker receives the brief and nothing else.** Never the conversation: a
 transcript carries the decisions *and everything that lost*, and a worker that
@@ -460,10 +470,11 @@ Then, before any reviewer:
 
 ```
 Agent(subagent_type: "ktkit:minimal-diff-guard")   ← brief + changed files only
+                                                     registered with --cell guard; passes its `pass:` line
 ```
 
 It returns `UPHELD` or `VIOLATION` with a `path:line`, and it changes nothing.
-⛔ **A `VIOLATION` goes back to the worker, it is not a review finding.** Two
+⛔ **A `VIOLATION` goes back to the worker, it is not a review finding.** Add one to the task's `guard_violations` first. Two
 things downstream need a diff to mean exactly one thing: `/ktkit:cr-delta` answers
 *what does this change request undo* from what each task recorded touching, and
 `deviation.py` anchors every divergence to a line number. A worker that tidied
@@ -480,16 +491,16 @@ lowered, and never by the work being reviewed.
 # gate PASS, and not before
 ```
 
-`agents.py resolve --base <chain-dir> --slot reviewer` names the reviewer. The project's own reviewer
-⇒ dispatch it with the brief and the changed files. Otherwise invoke
-`superpowers:requesting-code-review` on the change. This is the step that costs usage, and it
+`agents.py resolve --base <chain-dir> --slot reviewer --record --key <key>` names the reviewer. The project's own reviewer
+⇒ register it with the same `--key <key>`, `--cell senior --slot reviewer --agent-type <that agent> --task <task> --attempt <n>` and dispatch it with the brief and the changed files. Otherwise invoke
+`superpowers:requesting-code-review` on the change. That skill dispatches its own reviewer and its prompt cannot carry the label, so a default R2 review is not measured per cell yet: write `review: unlabelled (superpowers)` in the task's `execution.yml` entry. This is the step that costs usage, and it
 is worth it precisely because everything a compiler can answer has already been answered for free.
 
 ⛔ **Gate FAIL ⇒ this step does not run at all.** Not "runs with a note", not "runs and mentions the
 failure" — a reviewer given broken code spends its attention on the breakage and returns findings
 about a file that was never going to ship in that state.
 
-Findings come back as ordinary work for the worker, and the free gate runs again afterwards: a change
+Findings come back as ordinary work for the worker — add their number to the task's `review_findings` — and the free gate runs again afterwards: a change
 made in response to a review is a change, and it can break the build like any other.
 
 #### `--full`: commit the task the moment it passes
@@ -543,6 +554,8 @@ never rewrite a commit already made — a per-task history is what lets one task
 authoritative and is quietly wrong. Somebody opens it three months later, believes it, and builds on
 a shape that was never shipped. Closing that is not optional.
 
+A bulk edit this step hands to a worker (A21) is routed like a step-05 task when the engine mode is not `claude` — see step 05, "Engine".
+
 **1. Lint the record. A failure is a stop, not a warning.**
 
 ```bash
@@ -567,6 +580,8 @@ keeps changing. A line that moved is **re-resolved** and marked; a line that is 
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/deviation.py" render --base <chain-dir> --repo <root> \
   | python3 "${CLAUDE_PLUGIN_ROOT}/scripts/upsert_block.py" <spec.md> --block - --marker chain
 ```
+
+Then adopt the block the run just wrote: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/contract_freeze.py" --base <chain-dir> --adopt sync`. It re-freezes over that block and nothing else — `plan.md` and `tasks.md` must be as frozen, ticked checkboxes aside — so the next boundary's `--check` reads only an outside edit as drift; exit 3 ⇒ something else changed — block the run as above.
 
 The same rendered table goes into `.implt.md`. ⭐ **Neither is authored separately, so they cannot
 drift, and reading `spec.md` alone is enough** — which is the point: a hand-written table in one file
@@ -607,7 +622,7 @@ the only step in the whole path that does.
 /speckit-converge
 ```
 
-It is **append-only by its own contract** — its operating constraints say its only write is a new
+It runs as a phase subagent (see 01), on the cell `senior`, with the verified feature dir in its prompt; it runs `speckit_pin.py --verify --dir <feature-dir> --repo <root>` right before each `/speckit-converge` (exit 1 ⇒ repin first) — the pointer is shared, and steps 05 and 06 ran in between. When it appended tasks, adopt them before going back to 05 — `contract_freeze.py --base <chain-dir> --adopt append` — which re-freezes only over tasks appended at the end of `tasks.md` (`spec.md` and `plan.md` must be as frozen; step 06's block was adopted with `--adopt sync` at its own boundary); anything else exits 3 and blocks the run as at any boundary. Ticking a task `[X]` is never drift. It is **append-only by its own contract** — its operating constraints say its only write is a new
 `## Phase N: Convergence` section in `tasks.md`, and that it must leave the file byte-for-byte
 unchanged when nothing is missing. So there is nothing to enforce here. There is something to avoid
 breaking: ⛔ never edit, renumber or reorder what it appended, and never let a later step rewrite
@@ -676,7 +691,7 @@ At most **two questions** in a whole run, and a clean run has none:
 | When | Where |
 | ---- | ----- |
 | T4 survivors after step 02, or the spec skill's own T4 pool | step 03 |
-| `/speckit-analyze` CRITICAL, or blast radius HIGH/CRITICAL | step 05 |
+| `/speckit-analyze` CRITICAL (step 04, in `/ktkit:feat-req-plan`), or blast radius HIGH/CRITICAL (step 05) | step 04 · 05 |
 
 ⭐ **A contract-level deviation is a third stop and is not counted here**, because it is not a
 question: the change has already happened, and what is being asked is whether the specification may
@@ -803,19 +818,34 @@ watch, and continues each task from its last milestone — the `next:` field nam
 exiting in it. A closed session resumes when you type the `Resume:` line. A task left `running`
 is re-briefed from its brief plus that milestone, never restarted from scratch.
 
+### The model profile — read again at every step
+
+At step 00 and at the start of every later step:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" record --base <chain-dir> --step <step> --repo <root> \
+    --data "${CLAUDE_PLUGIN_DATA}" [--profile <the run's --profile>]
+```
+
+It appends the profile applied at that step and the cell table to `<chain-dir>/models.json` — a record, never a source: the switch is read again every time, so `/ktkit:config 2` typed in another session reaches this run at its next step. `CHANGED` ⇒ write one ledger line saying so, because the numbers before and after that step no longer compare. A `--profile` given to the run is passed on unchanged: to this command, to every phase skill the run starts, and to every `dispatch_log.py --cell` call.
+
 ### After every phase
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cost_log.py" wave \
-    --base <chain-dir> --wave 02-clarify \
+    --base <chain-dir> --wave 02-clarify --readings --lead \
     --row 'resolver-1,A,148200,3100,14,96' --row 'resolver-2,A,…'
 
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/budget.py" \
     --base <chain-dir> --budget <n> --window-advisory --step 02-clarify     # only with --budget
 ```
 
+`--readings` adds the two quota readings at this boundary — Claude's highest active window and Codex's, each with its state — to `cost.jsonl`, inside the same call; a phase that dispatched no agent records them with `cost_log.py readings --base <chain-dir> --boundary <step> --lead`. They are recorded, never acted on here. `--lead` adds, in the same call, one `kind: lead` row with the lead's own requests since the run's last such row — read from the session transcript by `lead_cost.py`, split into the Claude-only baseline and the requests that routed work to Codex or read its result (TB 17.1–17.2); `cost.md` shows them in their own table, never in the agents' totals. No transcript ⇒ one `LEAD-SKIP` line, and the call still succeeds.
+
 One call per phase, not one per agent: measured on a 43-agent wave, batching is ~521 tokens against
 ~4,106, and tracking that consumes a noticeable share of what it tracks is not worth keeping.
+
+The same call also ingests the labelled dispatches: `cost.jsonl` gains one `dispatch` row for each one that finished, with its cell, profile, observed model and effort and its transcript usage, and `cost.md` gains a per-cell and a per-profile table. No second command, no per-agent call.
 
 ⭐ **Record the six pipeline skills too, not only the resolvers.** `chain` dispatches
 `analyze-feat` (688 lines), `feat-req-specs` (611), `rca` (372) and three more as subagents, each
@@ -848,8 +878,13 @@ total names how many it excludes and calls itself a floor — never an average) 
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch_log.py" \
-    --base <chain-dir> --agent <name> --wave <phase> --payload-file <path>
+    --base <chain-dir> --agent <name> --wave <phase> --payload-file <path> \
+    --cell <cell> --repo <repo root> --data "${CLAUDE_PLUGIN_DATA}" [--profile <the run's --profile>] \
+    --task <task id, or the question's id> --attempt <n> --slot <slot> --agent-type <the agent you dispatch> \
+    [--key <key>] [--escalated-from <cell>]
 ```
+
+⛔ **Every dispatch of a run names its cell, and the label opens the prompt.** `--cell` registers the dispatch under a unique key and prints one line, `ktkit-cell: <cell> key=<key> run=<chain-dir>`. Make that line the **first line** of the prompt you send, unchanged. `hooks/model-record.py` reads it when the agent finishes and records the model and effort it really ran on; without the label the dispatch stays as unmeasured as before. The cell comes from `references/models.md`: a phase skill (01, 03, 04, 07) is `senior`, a resolver `junior.find`, an explorer `middle.find`, a worker the cell of its task's `level` (`junior`, `middle.write`, `senior`), the guard `guard`, the R2 reviewer `senior`. A phase skill running as a subagent labels its own resolver dispatches the same way, with the `--base <chain-dir>` it was given. `--agent-type` is the name the Agent call sends as `subagent_type` — without it the `pass:` line cannot know the agent's tier and the gate cannot check the name. When `agents.py resolve --record --key <key>` chose the agent, register with the same `--key <key>`, so the gate compares the dispatch with that choice. The second line it prints, `pass: …`, says exactly which `model` and `effort` the Agent call carries — references/models.md, "Passing a cell's pair" — and every dispatch passes it, the step-05 worker included.
 
 The prompt a subagent receives is composed in the dispatch call and written nowhere, and it is
 re-sent on every internal turn the agent takes. On a 24-agent `spec-recon` run, three candidate
@@ -885,7 +920,7 @@ the only evidence for whether `--threshold` sits where it should.
   gave to a project agent — or a project agent to a slot it did not give it.
 - Open a project agent's body in the lead; the frontmatter in `agents.md` is all a choice needs.
 - Leave step 00's agent block out of the chat, or hold the run on it as if it were a gate.
-- Let a project agent replace `ktkit:minimal-diff-guard`, or override the `model:` an agent declares.
+- Let a project agent replace `ktkit:minimal-diff-guard`, or pass a `model` to an agent a project, the user or another plugin wrote.
 - Carry a phase's findings forward in conversation instead of in its step file.
 - Re-run a step the manifest marks `complete`.
 - Open a gate for something a resolver was never asked.

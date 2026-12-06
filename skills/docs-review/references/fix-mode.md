@@ -90,6 +90,8 @@ This gate exists because the failure mode here is invisible from the inside: the
 a value is `Missing` is the same audit that then writes the value in, and a wrong verdict becomes a
 wrong sentence in someone's manual without anything in between noticing.
 
+**Engine — only when the mode is not `claude`.** The approved edits are a bulk edit (A21, `share`): write them as one task (`action: A21`, `level: junior`, `parallel_group: f1`, `files: <every edited file>`) in a task file in the run directory and follow "The lead's procedure for one Codex line" in references/models.md, "Routing", with `--tasks` that file; a `codex` line sends one `bulk-edit` brief listing every approved edit, and you then write none of them yourself. The safety gate above has already run; the re-verification below runs on the result unchanged.
+
 ## After editing
 
 1. **Re-verification is done by the `evidence` role, not by you.** Dispatch it against the edited

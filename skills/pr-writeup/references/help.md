@@ -47,6 +47,7 @@ standing to a commit body.
 | `--apply` | No-op since 7.0.0, kept for callers that pass it. The render check after the write still runs. |
 | `--follow-refs` | Permits opening the documents or issues the commits point at. Off by default; a diff is still forbidden, on or off. |
 | `--no-emoji` | ⛔ → `NOTE:`, ⚠️ → `WARNING:`, 🎯 → `VERIFIED:`, 🔴 → `IMPORTANT:`. The rules do not change, only the markers. |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `middle.write`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. Only drafting moves; the lead still does every forge write. |
 
 `--code`, `--deep` and `--level` are **not** flags of this skill. Passed anyway, they get one line
 saying there is no code-reading tier, and the run continues.

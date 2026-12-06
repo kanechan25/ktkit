@@ -30,14 +30,44 @@ T03:
   agent: api-builder               # agents.py resolve --slot worker --paths <files>
   agent_source: auto               # map | auto | lead | default -- see references/agents.md
   tier: R0 | R1 | R2               # how much review it earns -- see below
+  level: junior | middle | senior  # which cell works it -- see "Level" below
   parallel_group: g1               # tasks in one group may run concurrently
   review: minimal-diff-guard, requesting-code-review
   brief: steps/briefs/T03.md       # written when the task becomes READY
+  attempts:                        # one line per attempt; the raise counts two failures on one cell in one profile
+    - {n: 1, cell: junior, profile: 2, verdict: gate-fail}   # pass | gate-fail | guard-violation
+  gate_fails: 0                    # free-gate FAILs on this task, every attempt counted
+  guard_violations: 0              # VIOLATION verdicts of minimal-diff-guard (R1, R2 only)
+  # review_findings: 2             # findings the R2 reviewer returned -- only once it has reviewed
+  # escalated_from: junior         # the cell it left after two failures -- only once raised
+  # escalation_reason: "gate FAIL x2: TestExpiry 500"   # one line, with the raise
 ```
+
+The last three are the run's rework measure, per task, written by the lead at step 05 the moment each result comes back: `gate_fails` from the first gate run (0 until one fails), `guard_violations` once the guard has run (absent at R0, where no guard runs), and `review_findings` only once a reviewer has answered — absent means *not reviewed*, `0` means *reviewed, nothing found*. They are never reset, never estimated, and kept across a resume. The comparisons between cells at the later steps read them from here, joined to the task's dispatches by the `--task` and `--attempt` each dispatch was registered with.
 
 ⛔ **This file never contradicts `tasks.md`.** A task id present here and absent
 there is a stale entry, not a new task — the chain reports it and stops rather
 than executing something the canonical file does not list.
+
+## Level — which cell works the task
+
+Set with the tier, when the brief is written, by the lead — never by the worker that will do the task. Decide in this order and stop at the first row that holds:
+
+| Order | The task | `level` | Cell (engine `claude`) |
+| ----- | -------- | ------- | ---------------------- |
+| 1 | touches a contract, a schema or a migration **and** no senior reviewer runs behind it | senior | `senior` |
+| 2 | tier R2, its `interfaces` slot links it to another task, or it spans more than one subsystem | middle | `middle.write` |
+| 3 | tier R0 or R1, one subsystem, all five brief slots filled | junior | `junior` |
+
+The tier floor comes after the level: a `junior` task is at least R1 (R3, below). Same ratchet as the tier: torn between two levels, take the higher; never lowered.
+
+⛔ **A brief missing a slot does not raise the level.** It goes back to the lead, who completes it before any worker is dispatched — a worker on any cell given a four-slot brief answers it with a question or a guess.
+
+**Two failures on one cell, in one profile, raise the task one cell** — counted from the task's `attempts:`, not from the totals: `junior` → `middle.write` → `senior`. A failure is a free-gate FAIL or a guard `VIOLATION`. The BUG lane keeps its own schedule instead — `junior` for attempts 1 and 2, `senior` for attempt 3, then a stop. The raise writes `escalated_from` and `escalation_reason` into this file, and the next attempt is registered with `dispatch_log.py --cell <new cell> --escalated-from <old cell>`. `senior` is the ceiling: two failures there stop the run (`skills/chain/SKILL.md`, step 05). ⛔ A run on profile 2 never borrows profile 1's cells (R10); the final report prints the rerun command with `--profile 1`, and on that rerun failures count afresh on profile 1's cells.
+
+## The brief is senior work, in both profiles
+
+The brief turns open work into closed work: once its five slots are filled, two different workers would build the same thing. That is a ruling the worker treats as fact, so the lead writes it — in profile 1 and in profile 2 alike. ⛔ Never hand the brief to a junior or middle worker to save tokens: a wrong brief is executed faithfully, and nothing downstream checks the brief itself.
 
 ## The brief is written when the task is READY, and not before
 
@@ -114,6 +144,8 @@ the window can take with it.
 Assigned at routing, written into `execution.yml`, and never raised by the worker
 that would be reviewed by it.
 
+⛔ **R3: a `junior` executor is at least R1** — it always gets the guard. R0 is for `level: middle` and `level: senior` only. The free gate proves the code compiles and the test passes; it cannot see a junior worker that tidied three neighbouring files, and the guard can.
+
 | Tier | What it covers | Review |
 | ---- | -------------- | ------ |
 | **R0** | no contract, no schema, no shared state — one file, and the test already exists | the free gate only |
@@ -124,17 +156,16 @@ that would be reviewed by it.
 
 | Role | Agent | Tools | Model |
 | ---- | ----- | ----- | ----- |
-| minimal-diff-guard | `ktkit:minimal-diff-guard` | `Read, Grep, Glob` | haiku |
+| minimal-diff-guard | `ktkit:minimal-diff-guard` | `Read, Grep, Glob` | sonnet |
 | reviewer (R2) | `agents.py resolve --slot reviewer` — the repo's own, else `superpowers:requesting-code-review` | the agent's own | the agent's own |
 
-The guard is never replaced by a project agent; the reviewer is, when the repository has one. Its
-model is whatever its frontmatter declares — the chain does not override it.
+The guard is never replaced by a project agent; the reviewer is, when the repository has one. The guard runs on the pinned cell `guard` — `sonnet` · `low` in both profiles, passed at the call; its frontmatter carries the same pair as the value used when nothing is passed. A project reviewer keeps the model its frontmatter declares — ktkit passes it at most the cell's effort, and only when it declares none (references/models.md, "Passing a cell's pair").
 
 ⛔ **Read-only, and it reports rather than fixes.** It answers one narrow
 question — is this the change that was asked for — and it answers it before any
 reviewer is dispatched, because a diff that wandered outside its brief wastes a
-reviewer's whole pass on files nobody asked about. It is `haiku` because the
-question is a comparison against a list of paths, not a judgement about code, and
+reviewer's whole pass on files nobody asked about. It runs at `low` effort because
+the question is a comparison against a list of paths, not a judgement about code, and
 every finding it makes carries a `path:line` a person can check in a second.
 
 ⛔ **The ratchet turns one way**, as it does for the three paths in

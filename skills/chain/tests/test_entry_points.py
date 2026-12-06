@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Four skills stopped being entry points. One deliberately did not.
+"""Five skills stopped being entry points. One deliberately did not.
 
-`feat-req-specs`, `feat-req-execute`, `bug-fix-specs` and `bug-fix-execute` are
-phases of a lane now. Run directly they still work and still write the same files
+`feat-req-specs`, `feat-req-plan`, `feat-req-execute`, `bug-fix-specs` and
+`bug-fix-execute` are phases of a lane now. Run directly they still work and still write the same files
 at the same paths -- what a direct run does not get is the ledger, so questions
 settled in phase 01 are asked again in phase 03; the budget gate at each
 boundary; the deviation record; and step 07, which is the only step that reads
@@ -12,12 +12,12 @@ the delivered code.
 a complete piece of work somebody wants on its own, and demoting it would force a
 whole chain run to answer one question.
 
-  P1  each of the four carries the banner, in the skill and in its help page
+  P1  each of the five carries the banner, in the skill and in its help page
   P2  each banner names the lane and the flags that actually reach it -- a
       banner pointing at the wrong flag is worse than none, because it is
       followed
   P3  rca does NOT carry it, and neither does anything else
-  P4  the four are still dispatched by the chain: a deprecation that also
+  P4  the five are still dispatched by the chain: a deprecation that also
       unhooked them would take the feature away rather than move its door
   P5  the banner says the skill still works today -- a notice that reads like a
       removal gets treated as one
@@ -41,6 +41,7 @@ BANNER = "Not an entry point"
 # skill -> (lane it belongs to, the flags that reach it)
 DEMOTED = {
     "feat-req-specs": ("NR and CR", "--nr"),
+    "feat-req-plan": ("NR and CR", "--nr"),
     "feat-req-execute": ("NR and CR", "--nr --execute"),
     "bug-fix-specs": ("BUG", "--bug"),
     "bug-fix-execute": ("BUG", "--bug --execute"),

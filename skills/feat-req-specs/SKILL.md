@@ -1,7 +1,7 @@
 ---
 name: feat-req-specs
-description: "Use when the user provides a feature request and wants to review specs BEFORE implementing. Runs STEP 0→5 (memory check, understand, blast radius, interview, design, spec) and writes the spec under .claude/claude/specs/<rel-dir>/<base>/ — through /speckit-specify, which this plugin requires. Then STOPS and waits for user approval before any code or plan is written. Hand off to /ktkit:feat-req-execute."
-argument-hint: "<.analyze.md written by /ktkit:analyze-feat or /ktkit:cr-delta> — usually run by /ktkit:chain --nr"
+description: "Use when the user provides a feature request and wants to review specs BEFORE implementing. Runs STEP 0→5 (memory check, understand, blast radius, interview, design, spec) and writes the spec under .claude/claude/specs/<rel-dir>/<base>/ — through /speckit-specify, which this plugin requires. Then STOPS and waits for user approval before any code or plan is written. Hand off to /ktkit:feat-req-plan."
+argument-hint: "<.analyze.md written by /ktkit:analyze-feat or /ktkit:cr-delta> — usually run by /ktkit:chain --nr [--dispatch]"
 ---
 
 # Feat-Req Specs Workflow
@@ -24,9 +24,13 @@ argument-hint: "<.analyze.md written by /ktkit:analyze-feat or /ktkit:cr-delta> 
 > This banner is the whole of the deprecation for now. The skill is removed as a
 > user-facing entry point in a later release; nothing is being taken away today.
 
+## The core in a dispatch — `--dispatch` (off by default)
+
+Typed, this skill's core runs here, in the lead. At the start run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" doctor --repo <root> --data "${CLAUDE_PLUGIN_DATA}"` once and show its `lead model` / `lead effort` lines when they say `SKEW`: the session is not on this core's cell, `senior`, and only `/model` and `/effort` change that. With `--dispatch`, the core runs instead in one `general-purpose` subagent on the cell `senior` — the lead parses the input, writes the brief, dispatches with the `pass:` line of `models.py resolve --cell senior --agent-type general-purpose`, and reads back only the artifact path and gate block the core reports — exactly as references/models.md, "Running a typed skill's core in a dispatch", says. Inside a `/ktkit:chain` run `--dispatch` is ignored: the chain already runs this skill as a phase subagent.
+
 ## Purpose
 
-Same SDD pipeline as `feat-req-done`, but **stops at STEP 5** and writes a spec for user review. No plan, no tasks, no code until the user explicitly approves and runs `/ktkit:feat-req-execute`.
+Same SDD pipeline as `feat-req-done`, but **stops at STEP 5** and writes a spec for user review. No plan, no tasks, no code until the user explicitly approves and runs `/ktkit:feat-req-plan`, then `/ktkit:feat-req-execute`.
 
 ## ⚠️ FORMAT GATE (Soft Gate — carried into `/ktkit:feat-req-execute`)
 
@@ -302,8 +306,8 @@ One feature = one folder. Everything the feature produces lives inside it, under
 ```
 .claude/claude/specs/<rel-dir>/<base>/spec.md          ← this step writes this
 .claude/claude/specs/<rel-dir>/<base>/checklists/…     ← quality checklists
-.claude/claude/specs/<rel-dir>/<base>/plan.md          ← later, /ktkit:feat-req-execute
-.claude/claude/specs/<rel-dir>/<base>/tasks.md         ← later, /ktkit:feat-req-execute
+.claude/claude/specs/<rel-dir>/<base>/plan.md          ← later, /ktkit:feat-req-plan
+.claude/claude/specs/<rel-dir>/<base>/tasks.md         ← later, /ktkit:feat-req-plan
 ```
 
 **No `feat-` prefix.** `<base>` is carried over verbatim so one name identifies the feature across `analyze/`, `specs/` and `pipeline/`.
@@ -596,7 +600,7 @@ Then output the following and wait:
 
 **Escalation metric**: `self_resolve_ratio=0.xx · self_resolved=N · needs_user=M · assumptions=K · gates=1`
 
-➡️ Review the spec above. When ready, run `/ktkit:feat-req-execute` to continue (STEP 6→10: plan → tasks → implement → verify → document).
+➡️ Review the spec above. When ready, run `/ktkit:feat-req-plan` (plan → tasks → analyze), then `/ktkit:feat-req-execute` (implement → verify → converge → document).
 ```
 
 `self_resolve_ratio = self_resolved / (self_resolved + needs_user)`. **Below 0.70 ⇒ tiers 1–3 were
@@ -617,7 +621,7 @@ several in one message when independent. ⛔ The lead does not open files — it
 **Which agent answers** is `agents.py resolve --slot resolver-business` for a question about what the
 system *should* do, and `--slot resolver-code` for what the code *does* — pass `--base <chain-dir>`
 under `/ktkit:chain`, `--repo <root>` when run alone. The repository's own analyst answers business
-questions when it has one; otherwise, and for every code question, `ktkit:escalation-resolver` does.
+questions when it has one; otherwise, and for every code question, `ktkit:escalation-resolver` does. Inside a chain run, pick one key per dispatch, `<key>` — record the agent with `agents.py resolve --slot <slot> --base <chain-dir> --record --key <key>`, then register it with the same key: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch_log.py" --base <chain-dir> --key <key> --agent <name> --agent-type <the agent you dispatch> --wave <phase> --cell junior.find --repo <root> --data "${CLAUDE_PLUGIN_DATA}" --task <the question's id> --attempt <n> --slot <slot> [--profile <the run's>] --payload-file <prompt file>` — and make the `ktkit-cell:` line it prints the first line of the resolver's prompt; the call carries what its `pass:` line says. Run directly, `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/models.py" resolve --cell junior.find --agent-type <the agent you dispatch> --repo <root> --data "${CLAUDE_PLUGIN_DATA}"` prints the same `pass:` line — for a project's resolver add `--declared-effort <the effort agents.py resolve --json reports, or none>` — and the call carries what it says (references/models.md, "Passing a cell's pair"). When this step hands its unknowns to `/ktkit:escalation-ladder`, pass the ladder the same `<chain-dir>`, the phase, each question's id and the run's `--profile`, so its resolvers are registered and labelled too.
 Script: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/agents.py"`; the slots are in
 `references/agents.md`.
 

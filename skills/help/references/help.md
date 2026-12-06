@@ -8,6 +8,8 @@
 /ktkit:chain --help          # the same page, CLI-style
 ```
 
+`--profile 1|2` also works on any ktkit skill: it sets the model profile for that one invocation and leaves the switch alone — `/ktkit:config` shows and flips the switch. `--engine claude|codex|auto` does the same for the engine mode — `/ktkit:config engine` flips that switch.
+
 `--help`, `-h` and `help` work on **any** ktkit skill, as long as it is the only argument. With other
 arguments present the skill runs normally — `/ktkit:chain req.md --help` runs chain.
 

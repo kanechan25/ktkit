@@ -235,6 +235,8 @@ Recon: 6 docs (2 stale-risk) · 3 baselines · 3 binary · git+forge · prior re
 Plan:  wave1 = 6 doc-extract + 3 state-extract + 1 artifact + 2 code + 1 vcs = 13 agents (2 batches)
 ```
 
+Every dispatch of every wave is registered and labelled — the command is under "Before every dispatch" below. Cells: `spec-recon-probe-code` `junior.find`; `spec-recon-arbiter-impl` `senior`; `spec-recon-state-extract`, `spec-recon-probe-artifact`, `spec-recon-probe-vcs`, `spec-recon-probe-runtime` and the reused `docs-review-mapper`, `docs-review-evidence`, `docs-review-coverage` `middle.find`; the reused `docs-review-failure` `senior`. `docs-review-requirement` and `spec-recon-gap-design` are `middle.find`. `--agent` is the same name the wave's `cost_log.py --row` uses.
+
 Dispatch every agent of a wave **in one message**. Use the block shape for its kind, from
 `references/probe-contracts.md`: producers get `Write to:`, reviewers return rows in the reply.
 Handing a reviewer a `Write to:` line wastes the entire agent — that has happened, and it cost two
@@ -303,10 +305,11 @@ Each wave dispatches the reviewers in one message, plus the arbiter.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch_log.py" \
-    --base <base> --agent <name> --wave N --payload-file <base>/scratch/<name>.prompt
+    --base <base> --agent <name> --agent-type ktkit:<agent> --wave N --payload-file <base>/scratch/<name>.prompt \
+    --cell <cell> --repo <repo root> --data "${CLAUDE_PLUGIN_DATA}" --task <slice or question id> --attempt 1
 ```
 
-Write the prompt to a file, measure it, then dispatch it. This exists because the
+Write the prompt to a file, measure it, then dispatch it. `--cell` names the agent's cell from `references/models.md` — `spec-recon-probe-code` is `junior.find`, `spec-recon-arbiter-impl` `senior`, the other probes and the state extractor `middle.find` — and prints the `ktkit-cell:` line that must open the prompt, so `hooks/model-record.py` records the model and effort the agent really ran on. The call carries what the `pass:` line says — `--agent-type` is the runtime name you dispatch (`ktkit:spec-recon-probe-code`), `--agent` the name the wave's CSV uses; without `--agent-type` the line cannot know the agent's tier and the gate cannot check the name. The cell's pair replaces the agent file's `model:`, which stays only as the value used when nothing is passed. This exists because the
 payload is the one term in a run's cost that nobody has ever measured, and it is the term most
 likely to dominate: a subagent's prompt is re-sent on every internal turn it takes.
 

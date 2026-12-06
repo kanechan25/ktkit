@@ -1,7 +1,7 @@
 ---
 name: pr-writeup
 description: "Rewrite the title and description of an EXISTING pull request so it reads like an engineering write-up instead of a list of commits. Triggers '/ktkit:pr-writeup <#N|url>', 'viết lại description cho PR', 'sửa title + mô tả PR', 'rewrite this PR description'. Reads the full body of every commit on the PR plus the changed-file stat — NEVER the code diff. Free-form text passed as an argument (a ticket, a bug report, notes) is a first-class source alongside the commit bodies. Detects the repository's own PR template and commit conventions, so it works on any repository. Writes English prose and keeps business-domain nouns verbatim in their original script when the sources use them. NEVER creates a PR, commits, pushes, merges, comments, labels or touches an issue — the only write it makes is the PR's title and body. Not a PR creator, and not a code review. /ktkit:create-pr calls it when the PR it was asked for already exists."
-argument-hint: "[<#N> | <url> | empty = the current branch] [--out [<file.md>]] [--apply] [--follow-refs] [--no-emoji] [free-form context: ticket, notes]"
+argument-hint: "[<#N> | <url> | empty = the current branch] [--out [<file.md>]] [--apply] [--follow-refs] [--no-emoji] [free-form context: ticket, notes] [--dispatch]"
 user-invocable: true
 ---
 
@@ -42,6 +42,10 @@ to work around. If the commits are thin, the output is thin **and says so** (§S
    verbatim; never add one, never change one, never guess one.
 5. **One generation pass.** No drafting-then-self-reviewing in loops, no subagents.
 6. **Never ask a follow-up question** about thin commits. Warn and continue (§Step 6).
+
+## The core in a dispatch — `--dispatch` (off by default)
+
+Typed, this skill's core runs here, in the lead, on the session's model. With `--dispatch`, the core runs instead in the agent `agents.py resolve --slot pr-writer` names (`general-purpose` when the roster has none) on the cell `middle.write` — the lead parses the input, writes the brief, dispatches with the `pass:` line of `models.py resolve --cell middle.write --agent-type <that agent>`, and reads back only what the core reports — exactly as references/models.md, "Running a typed skill's core in a dispatch", says. ⛔ **The dispatch is draft-only.** Its brief asks for one thing: return the title on the first line of the reply and the body after it — the `pr-writer` slot is read-only, so the core writes nothing. The brief names no forge or git command and the core runs none — it reads the commits, issues and context it is given and replies. The lead writes that reply to `<repo-root>/.claude/claude/pr-drafts/<head branch>.draft.md`, reads it, and runs every step after it itself: every forge write and every git ref stays with the lead, exactly as the steps below describe for a typed run. Inside a `/ktkit:chain` run `--dispatch` is ignored.
 
 ## Arguments
 

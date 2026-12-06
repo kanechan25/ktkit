@@ -23,6 +23,33 @@ an agent in use.
   R14  --off restores every default
   R15  tools as a flow list, a comma string and a block list mean the same
   R16  spec-gate is filled only by a read-only business role that calls itself a gate
+  U1   no project agents: a user agent in ~/.claude/agents fills the slot it fits
+  U2   a strong match one scope out beats a weak match close by
+  U3   between equals, the project agent wins over the user agent
+  U4   a user agent with undeclared tools is reported, never used
+  U5   user agents are reported one line per skip code, every agent named, not one warning row each
+  U6   a project agent shadows a user agent of the same name, and that is said
+  U7   project agents are read from the working directory up to the root; the nearest wins
+  U8   `scopes: project` in the map file keeps user agents out
+  U9   CLAUDE_CONFIG_DIR pointing elsewhere skips the user scope, and says why
+  U10  a map may name another plugin's agent only if its file exists
+  U11  match: at most three usable agents, filtered by what the task needs
+  U12  the new slots: translator needs Write, critic must not write
+  U13  resolve --json carries scope, model and effort; --record appends the decision
+  U14  a rescan reports a changed user agent
+  U15  an agent 6.9.0 placed in an old role keeps it, whatever words of a new role it uses
+  U16  disallowedTools removes a tool; a memory scope can write, so it never holds a read-only slot
+  U17  a map naming an agent for a writing slot is refused when its declared tools lack the slot's
+  U18  another plugin's agent: refused when that plugin is disabled; a malformed registry does not crash
+  U19  `scopes: user` still lets a project agent shadow the user agent of the same name
+  U20  match: scans the git root of cwd by default, keeps at most three, takes a roleless agent that fits
+       the task, drops one with nothing in common with it
+  U21  a tie outside a chain: descriptions printed, --choose records the lead's choice, --record needs --key
+  U22  pick --key records the lead's choice in a chain
+  U23  every new slot resolves: bulk-editor, conflict-resolver, pr-writer
+  U24  a long S3 line and a malformed worker map are reported, not a crash
+  U25  a non-worker slot given --paths prefers the agent whose description names them
+  P1   the session rules carry the Agent protocol in four lines, and the command it prints runs
 
 Run:  python3 skills/chain/tests/test_agent_roster.py
 """
@@ -49,14 +76,28 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
-def run(*args, stdin=None):
+HOME = tempfile.mkdtemp(prefix="agents-home-")
+
+
+def run(*args, stdin=None, home=None, env=None, cwd=None):
+    """Run agents.py with a private HOME, so the user's own ~/.claude/agents never votes."""
+    e = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    e["HOME"] = home or HOME
+    e.update(env or {})
     p = subprocess.run([sys.executable, SCRIPT] + list(args), input=stdin,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=e, cwd=cwd)
     return p.returncode, p.stdout
 
 
 def agent(repo, fname, front, body="You do the work.\n"):
     d = os.path.join(repo, ".claude", "agents")
+    os.makedirs(d, exist_ok=True)
+    with io.open(os.path.join(d, fname), "w", encoding="utf-8") as fh:
+        fh.write("---\n%s\n---\n\n%s" % (front.strip(), body))
+
+
+def uagent(home, fname, front, body="You do the work.\n"):
+    d = os.path.join(home, ".claude", "agents")
     os.makedirs(d, exist_ok=True)
     with io.open(os.path.join(d, fname), "w", encoding="utf-8") as fh:
         fh.write("---\n%s\n---\n\n%s" % (front.strip(), body))
@@ -259,6 +300,264 @@ description: Answers what the product should do from the business rules. The man
 tools: [Read, Grep]""")
         scan(repo, base)
         check("R16 a gate role fills spec-gate", resolve(base, "spec-gate")[1] == "domain-analyst\tauto")
+
+        # U1 / U4 / U5 / U13
+        home = os.path.join(tmp, "home-u1")
+        repo, base = os.path.join(tmp, "u1"), os.path.join(tmp, "u1-run")
+        os.makedirs(repo)
+        uagent(home, "rev.md", """
+name: global-reviewer
+description: Reviews a finished change and reports findings with a severity.
+tools: [Read, Grep, Glob]
+model: opus
+effort: high""")
+        uagent(home, "loose.md", "name: loose-global\ndescription: Reviews changes.")
+        uagent(home, "design.md", "name: brand-guardian\ndescription: Keeps the brand voice consistent.\ntools: [Read]")
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", home=home)
+        check("U1 a user agent fills the reviewer slot", o.strip() == "global-reviewer\tauto", o)
+        check("U1 recorded with its scope", st["slots"]["reviewer"].get("scope") == "user", st["slots"]["reviewer"])
+        s1 = [l for l in st["info"] if "vì S1" in l]
+        check("U4 S1 user agent reported, grouped by code, never used",
+              len(s1) == 1 and "loose-global (reviewer)" in s1[0] and st["slots"]["reviewer"]["agent"] == "global-reviewer", st["info"])
+        check("U5 user skips are one info line per code, not a warning row each", "brand-guardian" in out
+              and not any(w.get("scope") == "user" for w in st["warnings"]), out)
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", "--json", "--record", "--key", "T01-a1", home=home)
+        info = json.loads(o) if rc == 0 else {}
+        check("U13 --json carries scope, model, effort",
+              (info.get("scope"), info.get("model"), info.get("effort")) == ("user", "opus", "high"), o)
+        rec = io.open(os.path.join(base, "agents-resolved.jsonl"), encoding="utf-8").read().splitlines()
+        check("U13 --record appends one line with the key",
+              len(rec) == 1 and json.loads(rec[0])["key"] == "T01-a1" and json.loads(rec[0])["agent"] == "global-reviewer", rec)
+
+        # U14
+        with io.open(os.path.join(home, ".claude", "agents", "rev.md"), "a") as fh:
+            fh.write("Also check the tests.\n")
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home)
+        check("U14 rescan names the changed user agent", "changed global-reviewer" in out, out)
+
+        # U2 / U3 / U6
+        home = os.path.join(tmp, "home-u2")
+        repo, base = os.path.join(tmp, "u2"), os.path.join(tmp, "u2-run")
+        os.makedirs(repo)
+        agent(repo, "near.md", "name: code-reviewer-lite\ndescription: Looks at changes.\ntools: [Read]")
+        uagent(home, "far.md", "name: careful-auditor\ndescription: Reviews a finished change line by line and audits it.\ntools: [Read, Grep]")
+        uagent(home, "dup.md", "name: code-reviewer-lite\ndescription: Reviews everything.\ntools: [Read]")
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home)
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", home=home)
+        check("U2 strong user beats weak project", o.strip() == "careful-auditor\tauto", o)
+        check("U6 the shadowed user agent is said", "code-reviewer-lite" in out and "bị che" in out, out)
+        agent(repo, "near2.md", "name: project-auditor\ndescription: Reviews a finished change and audits it.\ntools: [Read]")
+        run("scan", "--repo", repo, "--base", base, home=home)
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", home=home)
+        check("U3 between equals the project agent wins", o.strip() == "project-auditor\tauto", o)
+
+        # U7
+        repo, base = os.path.join(tmp, "u7"), os.path.join(tmp, "u7-run")
+        sub = os.path.join(repo, "services", "api")
+        os.makedirs(sub)
+        agent(repo, "root.md", "name: builder\ndescription: Implements anything.\ntools: [Read, Edit, Write, Bash]")
+        agent(sub, "near.md", "name: builder\ndescription: Implements the API under services/api.\ntools: [Read, Edit, Write, Bash]")
+        rc, out = run("scan", "--repo", repo, "--base", base, "--cwd", sub)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        b = [a for a in st["agents"] if a["name"] == "builder"]
+        check("U7 one builder, the nearer file", len(b) == 1 and b[0]["file"].startswith("services/api/"), b)
+        check("U7 the farther duplicate is said", "bị che" in out, out)
+
+        # U8 / U9
+        home = os.path.join(tmp, "home-u8")
+        repo, base = os.path.join(tmp, "u8"), os.path.join(tmp, "u8-run")
+        os.makedirs(repo)
+        uagent(home, "rev.md", "name: global-reviewer\ndescription: Reviews a finished change.\ntools: [Read]")
+        mp = os.path.join(repo, ".claude", "claude", "chain", "agents.map.yml")
+        os.makedirs(os.path.dirname(mp))
+        io.open(mp, "w").write("scopes: project\n")
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home)
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", home=home)
+        check("U8 scopes: project keeps user agents out", o.strip().endswith("\tdefault"), o)
+        check("U8 and says so", "scopes: project" in out, out)
+        os.remove(mp)
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home, env={"CLAUDE_CONFIG_DIR": os.path.join(tmp, "elsewhere")})
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", home=home)
+        check("U9 CLAUDE_CONFIG_DIR elsewhere skips the user scope", o.strip().endswith("\tdefault"), o)
+        check("U9 and says why", "CLAUDE_CONFIG_DIR" in out, out)
+
+        # U10
+        repo, base = os.path.join(tmp, "u10"), os.path.join(tmp, "u10-run")
+        os.makedirs(os.path.join(repo, ".claude", "claude", "chain"))
+        io.open(os.path.join(repo, ".claude", "claude", "chain", "agents.map.yml"), "w").write(
+            "reviewer: ktkit:minimal-diff-guard\ncritic: otherplug:nobody\n")
+        rc, out = run("scan", "--repo", repo, "--base", base)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        check("U10 a plugin agent whose file exists is used", st["slots"]["reviewer"]["agent"] == "ktkit:minimal-diff-guard"
+              and st["slots"]["reviewer"]["source"] == "map", st["slots"]["reviewer"])
+        check("U10 one that does not exist is refused (M1)",
+              any(w["code"] == "M1" and w["agent"] == "otherplug:nobody" for w in st["warnings"]), st["warnings"])
+
+        # U11 / U12
+        repo, base = os.path.join(tmp, "u11"), os.path.join(tmp, "u11-run")
+        os.makedirs(repo)
+        standard(repo)
+        agent(repo, "tr.md", "name: doc-translator\ndescription: Translates a document into Japanese.\ntools: [Read, Write]")
+        agent(repo, "cr.md", "name: plan-critic\ndescription: Writes the strongest counter-argument against a plan.\ntools: [Read, Grep]")
+        agent(repo, "cr2.md", "name: noisy-critic\ndescription: Writes the strongest counter-argument against a plan.\ntools: [Read, Edit, Write]")
+        rc, out = run("scan", "--repo", repo, "--base", base)
+        rc, o = run("resolve", "--base", base, "--slot", "translator")
+        check("U12 translator slot filled by a Write agent", o.strip() == "doc-translator\tauto", o)
+        rc, o = run("resolve", "--base", base, "--slot", "critic")
+        check("U12 critic slot filled by the read-only one", o.strip() == "plan-critic\tauto", o)
+        check("U12 a writing critic is refused", "noisy-critic" in out, out)
+        rc, o = run("match", "--base", base, "--task", "fix the order total rounding", "--paths",
+                    "services/api/orders.py", "--needs", "write")
+        lines = [l for l in o.splitlines() if l.strip()]
+        check("U11 match returns the covering worker first", rc == 0 and lines and lines[0].startswith("api-builder\t"), o)
+        check("U11 at most three", len(lines) <= 3, o)
+        rc, o = run("match", "--base", base, "--task", "review the auth change", "--needs", "read")
+        check("U11 a read task gets no writing agent", rc == 0 and all("builder" not in l for l in o.splitlines()), o)
+
+        # U15
+        repo, base = os.path.join(tmp, "u15"), os.path.join(tmp, "u15-run")
+        os.makedirs(repo)
+        agent(repo, "lr.md", "name: localization-reviewer\ndescription: Reviews localization. Audits translations for locale consistency. Corrects translations and compares translation memory.\ntools: [Read]")
+        run("scan", "--repo", repo, "--base", base)
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer")
+        check("U15 an old-role agent keeps its 6.9.0 role", o.strip() == "localization-reviewer\tauto", o)
+
+        # U16
+        repo, base = os.path.join(tmp, "u16"), os.path.join(tmp, "u16-run")
+        os.makedirs(repo)
+        agent(repo, "w.md", "name: denied-builder\ndescription: Implements a change under services/api.\ntools: [Read, Edit, Write, Bash]\ndisallowedTools: Write")
+        agent(repo, "c.md", "name: memo-critic\ndescription: Writes the strongest counter-argument against a plan.\ntools: [Read]\nmemory: project")
+        rc, out = run("scan", "--repo", repo, "--base", base)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        check("U16 a disallowed Write takes the worker out", "denied-builder" not in st["worker"]["candidates"], st["worker"])
+        check("U16 a memory scope never holds a read-only slot", st["slots"]["critic"]["agent"] != "memo-critic", st["slots"]["critic"])
+
+        # U17
+        repo, base = os.path.join(tmp, "u17"), os.path.join(tmp, "u17-run")
+        os.makedirs(os.path.join(repo, ".claude", "claude", "chain"))
+        agent(repo, "e.md", "name: edit-only\ndescription: Edits files.\ntools: [Read, Edit]")
+        io.open(os.path.join(repo, ".claude", "claude", "chain", "agents.map.yml"), "w").write(
+            "translator: edit-only\nworker:\n  src/: edit-only\n")
+        rc, out = run("scan", "--repo", repo, "--base", base)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        m2 = sorted(w["slot"] for w in st["warnings"] if w["code"] == "M2" and w["agent"] == "edit-only")
+        check("U17 a map lacking the slot's tools is refused", m2 == ["translator", "worker"], st["warnings"])
+
+        # U18
+        home = os.path.join(tmp, "home-u18")
+        inst = os.path.join(home, ".claude", "plugins", "acme-install")
+        os.makedirs(os.path.join(inst, "agents"))
+        io.open(os.path.join(inst, "agents", "crit.md"), "w").write(
+            "---\nname: crit\ndescription: Writes the counter-argument.\ntools: [Read]\n---\nbody\n")
+        io.open(os.path.join(home, ".claude", "plugins", "installed_plugins.json"), "w").write(
+            json.dumps({"plugins": {"acme@market": [{"installPath": inst}]}}))
+        repo, base = os.path.join(tmp, "u18"), os.path.join(tmp, "u18-run")
+        os.makedirs(os.path.join(repo, ".claude", "claude", "chain"))
+        io.open(os.path.join(repo, ".claude", "claude", "chain", "agents.map.yml"), "w").write("critic: acme:crit\n")
+        run("scan", "--repo", repo, "--base", base, home=home)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        check("U18 an enabled plugin's agent is used", st["slots"]["critic"].get("agent") == "acme:crit", st["slots"]["critic"])
+        io.open(os.path.join(home, ".claude", "settings.json"), "w").write(json.dumps({"enabledPlugins": {"acme@market": False}}))
+        run("scan", "--repo", repo, "--base", base, home=home)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        check("U18 a disabled plugin's agent is refused (M1)", st["slots"]["critic"].get("agent") != "acme:crit"
+              and any(w["code"] == "M1" for w in st["warnings"]), st["slots"]["critic"])
+        io.open(os.path.join(home, ".claude", "plugins", "installed_plugins.json"), "w").write("[]")
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home)
+        check("U18 a malformed registry does not crash", rc == 0 and "Traceback" not in out, out)
+
+        # U19
+        home = os.path.join(tmp, "home-u19")
+        repo, base = os.path.join(tmp, "u19"), os.path.join(tmp, "u19-run")
+        os.makedirs(os.path.join(repo, ".claude", "claude", "chain"))
+        agent(repo, "s.md", "name: same-reviewer\ndescription: Reviews a finished change.\ntools: [Read]")
+        uagent(home, "s.md", "name: same-reviewer\ndescription: Reviews everything globally.\ntools: [Read]")
+        io.open(os.path.join(repo, ".claude", "claude", "chain", "agents.map.yml"), "w").write("scopes: user\n")
+        rc, out = run("scan", "--repo", repo, "--base", base, home=home)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        check("U19 scopes: user still respects the project's shadow", st["slots"]["reviewer"].get("agent") != "same-reviewer"
+              and "bị che" in out, (st["slots"]["reviewer"], out))
+
+        # U20
+        repo = os.path.join(tmp, "u20")
+        os.makedirs(os.path.join(repo, ".git"))
+        for i in range(5):
+            agent(repo, "b%d.md" % i, "name: builder-%d\ndescription: Implements release registries code.\ntools: [Read, Edit, Write, Bash]" % i)
+        agent(repo, "h.md", "name: helper\ndescription: Maintains release registries.\ntools: [Read, Edit, Write, Bash]")
+        agent(repo, "x.md", "name: painter\ndescription: Paints pictures.\ntools: [Read, Edit, Write, Bash]")
+        rc, o = run("match", "--task", "Maintain release registries", "--needs", "write", cwd=repo)
+        lines = [l for l in o.splitlines() if l.strip()]
+        check("U20 match scans the git root of cwd", rc == 0 and lines, o)
+        check("U20 at most three", len(lines) == 3, o)
+        check("U20 a roleless agent that fits is offered", any(l.startswith("helper\t") for l in lines), o)
+        check("U20 an unrelated agent is not", not any(l.startswith("painter\t") for l in lines), o)
+
+        # U21 / U22
+        repo = os.path.join(tmp, "u21")
+        os.makedirs(os.path.join(repo, ".git"))
+        agent(repo, "c1.md", "name: critic-one\ndescription: Writes the counter-argument against a plan.\ntools: [Read]")
+        agent(repo, "c2.md", "name: critic-two\ndescription: Writes the counter-argument against a ruling.\ntools: [Read]")
+        rc, o = run("resolve", "--slot", "critic", "--repo", repo)
+        check("U21 a tie prints each candidate's description", rc == 3 and "critic-one" in o and "against a plan" in o, o)
+        rc, o = run("resolve", "--slot", "critic", "--repo", repo, "--record")
+        check("U21 --record without --key is refused", rc == 2 and "NO-KEY" in o, o)
+        rc, o = run("resolve", "--slot", "critic", "--repo", repo, "--record", "--key", "R1", "--choose", "critic-two")
+        rec = os.path.join(repo, ".claude", "claude", "agents-resolved.jsonl")
+        last = json.loads(io.open(rec).read().splitlines()[-1]) if os.path.isfile(rec) else {}
+        check("U21 --choose records the lead's choice for the key", rc == 0 and (last.get("key"), last.get("agent"), last.get("source"))
+              == ("R1", "critic-two", "lead"), (o, last))
+        base = os.path.join(tmp, "u22-run")
+        run("scan", "--repo", repo, "--base", base)
+        rc, o = run("pick", "--base", base, "--slot", "critic", "--agent", "critic-one", "--reason", "plan", "--key", "R2")
+        last = json.loads(io.open(os.path.join(base, "agents-resolved.jsonl")).read().splitlines()[-1])
+        check("U22 pick --key records the choice", (last["key"], last["agent"], last["source"]) == ("R2", "critic-one", "lead"), last)
+
+        # U23
+        repo, base = os.path.join(tmp, "u23"), os.path.join(tmp, "u23-run")
+        os.makedirs(repo)
+        agent(repo, "bk.md", "name: bulk-renamer\ndescription: Applies a bulk codemod across many files.\ntools: [Read, Edit, Write, Bash]")
+        agent(repo, "mc.md", "name: merger\ndescription: Resolves merge conflicts hunk by hunk.\ntools: [Read, Edit, Write]")
+        agent(repo, "pw.md", "name: pr-writer\ndescription: Drafts pull request descriptions from commit bodies.\ntools: [Read, Grep]")
+        run("scan", "--repo", repo, "--base", base)
+        for slot, want in (("bulk-editor", "bulk-renamer"), ("conflict-resolver", "merger"), ("pr-writer", "pr-writer")):
+            rc, o = run("resolve", "--base", base, "--slot", slot)
+            check("U23 %s resolves" % slot, o.strip() == "%s\tauto" % want, o)
+
+        # U24
+        repo, base = os.path.join(tmp, "u24"), os.path.join(tmp, "u24-run")
+        os.makedirs(os.path.join(repo, ".claude", "claude", "chain"))
+        agent(repo, "l.md", "name: long-builder\ndescription: Implements a change.\ntools: [Read, Edit, Write, Bash]",
+              "x" * 200 + " then git push origin HEAD\n")
+        io.open(os.path.join(repo, ".claude", "claude", "chain", "agents.map.yml"), "w").write("worker: long-builder\n")
+        rc, out = run("scan", "--repo", repo, "--base", base)
+        st = json.load(io.open(os.path.join(base, "agents.json"), encoding="utf-8"))
+        codes = {(w["agent"], w["code"]) for w in st["warnings"]}
+        check("U24 a long S3 line is reported", rc == 0 and ("long-builder", "S3") in codes, (rc, out[-300:]))
+        check("U24 a scalar worker map is reported (M3)", any(c == "M3" for _a, c in codes), codes)
+
+        # U25
+        repo, base = os.path.join(tmp, "u25"), os.path.join(tmp, "u25-run")
+        os.makedirs(repo)
+        agent(repo, "g.md", "name: guides-reviewer\ndescription: Reviews changes under guides/ for tone.\ntools: [Read]")
+        agent(repo, "a.md", "name: api-reviewer\ndescription: Reviews changes under services/api/.\ntools: [Read]")
+        run("scan", "--repo", repo, "--base", base)
+        rc, o = run("resolve", "--base", base, "--slot", "reviewer", "--paths", "guides/setup.md")
+        check("U25 --paths picks the reviewer that names them", o.strip() == "guides-reviewer\tauto", o)
+
+        # P1
+        hook = subprocess.run([sys.executable, os.path.join(ROOT, "hooks", "session-rules.py")],
+                              capture_output=True, text=True).stdout
+        block = hook[hook.index("[ktkit] Agent protocol"):] if "[ktkit] Agent protocol" in hook else ""
+        block = block.split("\n\n")[0].strip()
+        lines = block.splitlines()
+        check("P1 the session rules carry the Agent protocol", "agents.py" in block and "resolve" in block, hook[-600:])
+        check("P1 in four lines", len(lines) == 4, lines)
+        cmd = lines[1].strip().split(" resolve ")[0] if len(lines) > 1 else ""
+        p = subprocess.run(cmd + " resolve --slot pr-writer --repo " + os.path.join(tmp, "u23"), shell=True,
+                           capture_output=True, text=True, env=dict(os.environ, HOME=HOME))
+        check("P1 the printed command runs", p.returncode == 0 and p.stdout.strip() == "pr-writer\tauto", (cmd, p.stdout, p.stderr))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

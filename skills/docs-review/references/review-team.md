@@ -35,6 +35,21 @@ Each role has two halves:
 
 Keep run-specific detail out of the static body and role instruction out of the dispatch block.
 
+### Label every dispatch with its cell
+
+Before each dispatch, write the prompt to `<dir>/<base>/scratch/dispatch-<role>-w<wave>-<slice>.prompt` — one file per dispatch — and register it:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch_log.py" --base <dir>/<base> --agent ktkit:docs-review-<role> \
+    --agent-type ktkit:docs-review-<role> --wave <n> --cell <cell> --task <slice> --attempt 1 \
+    --repo <repo root> --data "${CLAUDE_PLUGIN_DATA}" \
+    --payload-file <dir>/<base>/scratch/dispatch-<role>-w<wave>-<slice>.prompt
+```
+
+It prints one line, `ktkit-cell: <cell> key=<key> run=<dir>/<base>`, which becomes the **first line** of the dispatch block, so `hooks/model-record.py` records the model and effort the role really ran on. The cell, from `references/models.md`: `adjudicator`, `failure`, `fix-safety`, `implication` are `senior`; `claims`, `coverage`, `evidence`, `mapper`, `verify` are `middle.find`. `checklist` and `requirement` are `middle.find`; `solo-reviewer` is `senior`. Register with `--agent-type ktkit:docs-review-<role>`; the call carries what the `pass:` line says — the cell's pair, which replaces the agent file's `model:`.
+
+When a wave has returned — in every mode that dispatches the team, critique mode included — record it in one call: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cost_log.py" render --base <dir>/<base>`. It turns each finished labelled dispatch into a row of `<dir>/<base>/cost.jsonl` and writes the per-cell table into `cost.md`.
+
 ### Dispatch block template
 
 ```text
@@ -437,20 +452,22 @@ fix instead of rewriting all eight.
 
 ## 8. Roles, models, tools
 
-| Role | Agent | `tools` | Model |
-| ---- | ----- | ------- | ----- |
-| checklist | `ktkit:docs-review-checklist` | `Read, Write, Grep, Glob` | inherit |
-| mapper | `ktkit:docs-review-mapper` | `Read, Write, Grep, Glob` | sonnet |
-| requirement | `ktkit:docs-review-requirement` | `Read, Grep, Glob` | inherit |
-| evidence | `ktkit:docs-review-evidence` | `Read, Grep, Glob` | sonnet |
-| coverage | `ktkit:docs-review-coverage` | `Read, Grep, Glob` | sonnet |
-| failure | `ktkit:docs-review-failure` | `Read, Grep, Glob` | opus |
-| adjudicator | `ktkit:docs-review-adjudicator` | `Read, Grep, Glob` | opus |
-| fix-safety | `ktkit:docs-review-fix-safety` | `Read, Grep, Glob` | opus |
-| claims (Mode C) | `ktkit:docs-review-claims` | `Read, Write, Grep, Glob` | sonnet |
-| verify (Mode C) | `ktkit:docs-review-verify` | `Read, Write, Grep, Glob` | sonnet |
-| implication (Mode C) | `ktkit:docs-review-implication` | `Read, Grep, Glob` | opus |
-| solo-reviewer (`--team off`) | `ktkit:docs-review-solo-reviewer` | `Read, Grep, Glob` | inherit |
+The `Model` column is what the agent file declares — the value used when a dispatch passes nothing. Every dispatch of a run passes its cell's pair instead (references/models.md, "Passing a cell's pair"), so the `Cell` column is what actually decides the model and effort.
+
+| Role | Agent | `tools` | Model | Cell (passed at the call) |
+| ---- | ----- | ------- | ----- | ------------------------- |
+| checklist | `ktkit:docs-review-checklist` | `Read, Write, Grep, Glob` | inherit | `middle.find` |
+| mapper | `ktkit:docs-review-mapper` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
+| requirement | `ktkit:docs-review-requirement` | `Read, Grep, Glob` | inherit | `middle.find` |
+| evidence | `ktkit:docs-review-evidence` | `Read, Grep, Glob` | sonnet | `middle.find` |
+| coverage | `ktkit:docs-review-coverage` | `Read, Grep, Glob` | sonnet | `middle.find` |
+| failure | `ktkit:docs-review-failure` | `Read, Grep, Glob` | opus | `senior` |
+| adjudicator | `ktkit:docs-review-adjudicator` | `Read, Grep, Glob` | opus | `senior` |
+| fix-safety | `ktkit:docs-review-fix-safety` | `Read, Grep, Glob` | opus | `senior` |
+| claims (Mode C) | `ktkit:docs-review-claims` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
+| verify (Mode C) | `ktkit:docs-review-verify` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
+| implication (Mode C) | `ktkit:docs-review-implication` | `Read, Grep, Glob` | opus | `senior` |
+| solo-reviewer (`--team off`) | `ktkit:docs-review-solo-reviewer` | `Read, Grep, Glob` | inherit | `senior` |
 
 No role has `Bash`, `Edit`, `WebFetch`, MCP tools or `Skill`. Granting `Bash` **removes** `Grep` and
 `Glob` from an agent in this harness, which would silently blind the roles that live by search — so

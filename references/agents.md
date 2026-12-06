@@ -6,9 +6,9 @@ and the project's own hooks check what they hand back. A generic agent knows non
 starts with `CLAUDE.md` and its prompt, and a path-scoped rule loads only once it reads a matching
 file.
 
-Until 6.9.0 the chain dispatched the same agents in every repository. It now reads the roster once,
-at step 00, and dispatches the project's agent wherever one fits — and says, in the chat, which ones
-it did not use.
+Until 6.9.0 the chain dispatched the same agents in every repository. It now reads the roster once, at step 00, and dispatches the project's agent wherever one fits — and says, in the chat, which ones it did not use.
+
+The same reasoning reaches past the repository. A user who keeps roles for every repository under `~/.claude/agents/` has built them for a reason, and a dispatch that skips them for `general-purpose` throws that away. So the roster has two scopes — the project's agents and the user's — and one ladder decides between them. Every ktkit dispatch that names a slot uses it, inside a chain run or not.
 
 ## Slots, not names
 
@@ -19,10 +19,15 @@ The chain never names a project agent. The same role is `backend-implementer` in
 | ---- | ------------- | -------------- | ----------------------- | ------------------------------- |
 | `resolver-business` | every ladder: a question about what the system **should** do | no `Edit`/`Write` | a business / requirement / acceptance role | `ktkit:escalation-resolver` |
 | `resolver-code` | every ladder: a question about what the code **does** | no `Edit`/`Write` | ⛔ never — a map file only | `ktkit:escalation-resolver` |
-| `explorer` | `analyze-feat` Phase 4, one per subsystem | no `Edit`/`Write` | an explore role | `Explore` |
+| `explorer` | `analyze-feat` Phase 5, one per subsystem | no `Edit`/`Write` | an explore role | `Explore` |
 | `worker` | step 05, **per task**, from the brief's `files` | `Edit` + `Write` + `Bash` | an implement role whose paths cover the task | `general-purpose` |
 | `reviewer` | step 05, tier R2 | no `Edit`/`Write` | a review role | `superpowers:requesting-code-review` |
 | `spec-gate` | end of step 03 | no `Edit`/`Write` | a business role whose description calls it a gate or a sign-off | none — the step does not run |
+| `critic` | `self-decide` step 5, and a challenge of a senior artifact | no `Edit`/`Write` | a critic / devil's-advocate / red-team role | `general-purpose` |
+| `bulk-editor` | a mechanical edit across many files | `Edit` + `Write` + `Bash` | a bulk-edit / codemod role | `general-purpose` |
+| `translator` | translating a document into a file | `Write` | a translation / localisation role | `general-purpose` |
+| `conflict-resolver` | the hunks of a merge conflict | `Edit` + `Write` | a merge-conflict role | `general-purpose` |
+| `pr-writer` | a pull request's title and body | no `Edit`/`Write` | a pull-request / release-notes role | `general-purpose` |
 
 `ktkit:minimal-diff-guard` is **not** a slot. It answers a mechanical question — is this the change
 the brief asked for — in a format the chain parses, and no project role is a substitute for that.
@@ -37,9 +42,23 @@ role spawned five times a round is paid five times a round.
 | - | ------ | -------------------- |
 | 1 | `--agents off` | `off` |
 | 2 | the map file — `--agents <path>`, else `<repo>/.claude/claude/chain/agents.map.yml` when it exists | `map` |
-| 3 | the automatic match | `auto` |
+| 3 | the automatic match, over both scopes — the ladder below | `auto` |
 | 4 | several candidates fit equally — the lead picks from `agents.md`, frontmatter only | `lead` |
 | 5 | the slot's default | `default` |
+
+The automatic match ranks every agent that passed the hard filters:
+
+| Rank | Candidate |
+| ---- | --------- |
+| 1 | a **strong** match in the project |
+| 2 | a **strong** match in the user's `~/.claude/agents/` |
+| 3 | a **weak** match in the project |
+| 4 | a **weak** match in the user's agents |
+| 5 | the slot's default |
+
+*Strong* means the description states the slot's role in its own words — or, for a worker, names a path or a layer that covers every production file of the task. *Weak* means the role came from the agent's name alone, or the worker names no path and so covers any path weakly. A nearer scope wins only between equals: a project frontend role does not take a backend task from a user backend role that names the path. Two candidates sharing the top rank are the lead's choice, as before.
+
+**Where agents are read from.** Project agents: every `.claude/agents/` from the working directory up to the repository root, the nearest file winning a duplicate name. User agents: `~/.claude/agents/`. A project agent shadows a user agent of the same name — Claude Code itself loads only the nearer one — and the shadowed file is named in the chat. When `CLAUDE_CONFIG_DIR` points somewhere other than `~/.claude`, the user scope is skipped and the chat says why: where Claude Code keeps user agents then is not documented, and dispatching a name Claude Code did not load fails. An agent of another plugin is used only when a map file names it as `<plugin>:<agent>`, and only after its file is found in that plugin's install.
 
 The map file is a two-level subset of YAML:
 
@@ -54,6 +73,8 @@ worker:
 
 It lives under the plugin's artifact root, so it is local to the checkout and never committed by the
 chain. A team that wants it shared passes `--agents <path>` to a file it commits itself.
+
+`scopes: project` keeps the user's agents out of a repository; `scopes: project, user` is the default. `--agents off` still turns everything off.
 
 ## How the automatic match decides
 
@@ -89,7 +110,7 @@ chat at step 00, before phase 01 spends anything, and again in the run's final r
 | `M1` | the map file names an agent that does not exist | — |
 | `M2` | the map file gives a slot to an agent whose declared tools contradict it | a read-only worker fails on its first edit |
 
-Each line carries the agent, the reason, the slot affected and what runs instead, and how to fix it.
+Each line carries the agent, the reason, the slot affected and what runs instead, and how to fix it. The user's agents are reported one line per code instead — every agent named with the slot it would have filled — because a global roster is shared by every repository and mostly holds roles ktkit has no slot for.
 Two kinds of information line follow: a slot no project agent fits, and a repository with no
 `.claude/agents/` at all. A roster with nothing to report prints one line: the assignment.
 
@@ -110,7 +131,7 @@ filled from the roster carries the same contract the default agent would have ha
 | `reviewer` | the brief and the changed files, after the free gate and the guard | findings go back to the worker, as with the default reviewer |
 | `spec-gate` | `spec.md`, the ledger path, the reply format `APPROVE` / `REJECT: <reason> — <path:line>` / `NEEDS-HUMAN: <question>` | see step 03 in `skills/chain/SKILL.md` |
 
-⛔ **The chain never overrides an agent's `model`.** The project chose it. `cost.jsonl` records it, so
+⛔ **The chain never overrides the `model` of an agent the project, the user or another plugin wrote.** Its owner chose it; ktkit passes it at most its cell's effort, and only when its file declares none. ktkit's own agents and the built-ins run on their cell's pair (references/models.md, "Passing a cell's pair"). `cost.jsonl` records it, so
 what a project role costs against the default is measured rather than guessed.
 
 ## Resume
@@ -118,6 +139,10 @@ what a project role costs against the default is measured rather than guessed.
 `agents.json` keeps a hash per agent file. A `--resume` rescans; a changed file is reported as
 `roster changed since the last scan`, and that line goes into the manifest. A task already `done` keeps
 the agent `execution.yml` recorded for it.
+
+## A task outside every slot
+
+`agents.py match --task "<one line>" --paths <files> --needs read|write` returns at most three agents that passed the hard filters, best first, with their scope and strength. The lead dispatches one of them, or says in one line why none fits and uses the default. `resolve --json` returns the chosen agent with its scope, `model` and `effort` from its frontmatter; `resolve --record --key <dispatch>` appends the decision to `<chain-dir>/agents-resolved.jsonl`, so a later check can compare what ran against what was resolved for that dispatch.
 
 ## Running a phase skill alone
 

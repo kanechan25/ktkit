@@ -27,6 +27,7 @@ plan, no tasks, no code until you approve. The stop is the point of the skill.
 
 | Flag | Default | When you need it |
 | ---- | ------- | ---------------- |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `senior`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. |
 
 ## What you get
 
@@ -34,7 +35,7 @@ plan, no tasks, no code until you approve. The stop is the point of the skill.
 .claude/claude/specs/<rel>/<base>/…      the spec, plus its scenarios
 ```
 
-Then it stops and waits. Approve, then run `/ktkit:feat-req-execute`.
+Then it stops and waits. Approve, then run `/ktkit:feat-req-plan`, then `/ktkit:feat-req-execute`.
 
 ## Do not
 
@@ -46,5 +47,5 @@ Then it stops and waits. Approve, then run `/ktkit:feat-req-execute`.
 
 ## See also
 
-`/ktkit:help feat-req-execute` — the next step. `/ktkit:help chain` — both, plus the analysis, in one
+`/ktkit:help feat-req-plan` — the next step. `/ktkit:help chain` — both, plus the analysis, in one
 line with a ledger between them.

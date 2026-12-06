@@ -6,15 +6,17 @@ the agent files, so the two cannot drift.
 
 ## 1. Roles, models, tools
 
-| Role | Agent | `tools` | Model |
-| ---- | ----- | ------- | ----- |
-| probe-code | `ktkit:spec-recon-probe-code` | `Read, Grep, Glob` | haiku |
-| probe-artifact | `ktkit:spec-recon-probe-artifact` | `Read, Bash` | sonnet |
-| probe-vcs | `ktkit:spec-recon-probe-vcs` | `Read, Bash` | sonnet |
-| probe-runtime | `ktkit:spec-recon-probe-runtime` | `Read, Bash` | sonnet |
-| state-extract | `ktkit:spec-recon-state-extract` | `Read, Write, Grep, Glob` | sonnet |
-| arbiter-impl | `ktkit:spec-recon-arbiter-impl` | `Read, Grep, Glob` | opus |
-| gap-design | `ktkit:spec-recon-gap-design` | `Read, Grep, Glob` | inherit |
+The `Model` column is what the agent file declares — the value used when a dispatch passes nothing. Every dispatch of a run passes its cell's pair instead (references/models.md, "Passing a cell's pair"), so the `Cell` column is what actually decides the model and effort.
+
+| Role | Agent | `tools` | Model | Cell (passed at the call) |
+| ---- | ----- | ------- | ----- | ------------------------- |
+| probe-code | `ktkit:spec-recon-probe-code` | `Read, Grep, Glob` | haiku | `junior.find` |
+| probe-artifact | `ktkit:spec-recon-probe-artifact` | `Read, Bash` | sonnet | `middle.find` |
+| probe-vcs | `ktkit:spec-recon-probe-vcs` | `Read, Bash` | sonnet | `middle.find` |
+| probe-runtime | `ktkit:spec-recon-probe-runtime` | `Read, Bash` | sonnet | `middle.find` |
+| state-extract | `ktkit:spec-recon-state-extract` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
+| arbiter-impl | `ktkit:spec-recon-arbiter-impl` | `Read, Grep, Glob` | opus | `senior` |
+| gap-design | `ktkit:spec-recon-gap-design` | `Read, Grep, Glob` | inherit | `middle.find` |
 
 Only three tool sets appear, and that is not tidiness. Tool grants on this harness are **not
 monotonic**: a role declaring `Read, Grep, Glob, Bash` receives `Read, Bash`, with `Grep` and `Glob`

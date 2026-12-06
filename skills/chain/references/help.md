@@ -93,7 +93,12 @@ task with a body built from the run's own files, and open the PR through `/ktkit
 | `--contract` *(on `deviation.py`)* | — | Marks a divergence that changes what the spec **promises** — an acceptance criterion, an API shape, a dropped requirement. It becomes a gate at step 06 rather than syncing on its own — settled by `/ktkit:self-decide`, never waiting for you. |
 | `--ledger-scope run\|dir` | `run` | `dir` also reads sibling runs' ledgers in the same `prompts/<rel>/` and reports a match as **`FOREIGN`, exit 2** — a lead for a resolver, never a conclusion. |
 | `--rounds N` | `2` | Self-clarify rounds per phase. |
-| `--agents auto\|off\|<map-file>` | `auto` | `auto` reads `<repo>/.claude/agents/*.md` and dispatches the repo's own agent wherever one fits a slot — business questions, the worker for each task by its paths, the R2 reviewer, a spec gate. A map at `.claude/claude/chain/agents.map.yml` wins when present; `<map-file>` names one elsewhere. `off` uses the agents this skill used before. Whatever the mode, step 00 prints in the chat every repo agent it will **not** use and why — no `tools` declared, no slot fits, or its body commits or pushes — and prints it again at the end. |
+| `--profile 1\|2` | the switch | The model profile for this run only, passed to every phase skill and labelled dispatch. Without it each step reads `/ktkit:config` again. |
+| `--engine claude\|codex\|auto` | the switch | Which engine this run may route work to. `claude` routes nothing. |
+| `--transport o` | off | Parallel writing Codex tasks go to Orca workers, at most four per turn. Off unless given. |
+| `--keep-open` | off | With `--transport o`: keep each worker's chat open. |
+| `--challenge` | off | Codex challenges the spec, plan or `fix.md` before implementation (A24). Off by default. |
+| `--agents auto\|off\|<map-file>` | `auto` | `auto` reads the repo's `.claude/agents/*.md` and the user's `~/.claude/agents/*.md` and dispatches the best fit for a slot — a strong project match, then a strong user match, then the weak ones — business questions, the worker for each task by its paths, the R2 reviewer, a spec gate. A map at `.claude/claude/chain/agents.map.yml` wins when present; `<map-file>` names one elsewhere. `off` uses the agents this skill used before. Whatever the mode, step 00 prints in the chat every repo agent it will **not** use and why — no `tools` declared, no slot fits, or its body commits or pushes — and prints it again at the end. |
 
 ## ⭐ What it costs, and where it stops
 

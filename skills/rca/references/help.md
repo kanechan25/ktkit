@@ -35,6 +35,12 @@ is red for the stated reason before it changes any code.
 An evidence chain where each step cites a file and a line, one hypothesis with the failing test that
 proves it, a classification of the failure, and the blast radius. Read it before approving a fix.
 
+## Flags
+
+| Flag | What it does |
+| ---- | ------------ |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `senior`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. |
+
 ## Do not
 
 | Anti-pattern | Why |

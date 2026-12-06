@@ -1,0 +1,9 @@
+{
+  "name": "ktkit",
+  "version": "7.1.0",
+  "description": "The role contracts ktkit hands to Codex -- worker, bulk-edit, reviewer, critic, resolver, translate -- each a machine-readable reply format and the rules of one role. Installed, a ktkit brief can name the role instead of embedding it.",
+  "author": {
+    "name": "kanechan25"
+  },
+  "skills": "./codex/skills/"
+}

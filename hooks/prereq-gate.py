@@ -17,12 +17,14 @@ directory, and answers one question -- may this skill start.
 
 Two scopes, because the two dependencies are not needed by the same skills:
 
-  superpowers   every ktkit skill except `help` and `quota-handoff`. It is the
+  superpowers   every ktkit skill except `help`, `quota-handoff`, `config` and `codex-setup`. It is the
                 execution discipline the whole plugin defers to. `help` is
                 exempt because a gate that hides the instructions for clearing
                 it is a trap; `quota-handoff` because it runs one stdlib script,
                 defers to nothing, and is meant for sessions that are not doing
-                ktkit work at all.
+                ktkit work at all; `config` because it is where `doctor` is
+                printed, and calls no other skill; `codex-setup` because it
+                installs nothing without --apply and calls no other skill.
   speckit       only the skills that preflight the `speckit` group. Listed in
                 SPECKIT_SKILLS and kept honest by
                 skills/chain/tests/test_prereq_gate.py, which reads the skill
@@ -32,6 +34,11 @@ Fail-open on anything this script cannot measure -- unreadable JSON, an
 unexpected payload, an exception. A hook that blocks because it could not parse
 its own input would make the plugin unusable for a reason nobody can see.
 Fail-closed only on the thing it CAN measure: the dependency is absent.
+
+It has one more job, unrelated to the gate: when Claude calls a ktkit skill
+through the Skill tool with `--profile 1|2` or `--engine <mode>` in `tool_input.args`, it adds that
+invocation's model table to the model's context. A typed `/ktkit:<skill>
+--profile 2` is handled by profile-switch.py; the Skill tool fires no such event.
 
 Contract (plugin-dev/skills/hook-development/SKILL.md): stdin carries
 `tool_name` and `tool_input`; stdout carries
@@ -65,18 +72,50 @@ SPECKIT_PROBE = ("speckit-specify", "speckit.specify")
 # `cr-delta` joined it the same way, in the other direction: it reads a spec-kit
 # feature directory, so it preflights the group, so it belongs here. Neither
 # edit was remembered -- both were demanded.
-SPECKIT_SKILLS = ("chain", "cr-delta", "feat-req-specs", "feat-req-execute")
+SPECKIT_SKILLS = ("chain", "cr-delta", "feat-req-specs", "feat-req-plan", "feat-req-execute")
 
 # `help` prints the install commands. Gating it would hide the way out.
+# `config` prints `doctor`, the other way out: what makes a call run on another
+# model. It reads and writes two small files and calls no other skill.
 # `quota-handoff` runs one stdlib script and calls no other skill, and it is the
 # one skill meant for any session at all -- including one that has neither
 # prerequisite and is not doing spec-driven work.
-EXEMPT = ("help", "quota-handoff")
+# `codex-setup` runs one stdlib script that installs nothing without --apply and
+# calls no other skill: setup for the Codex side, like `config` for this one.
+EXEMPT = ("help", "quota-handoff", "config", "codex-setup")
 
 PREFIX = "ktkit:"
 
 
 def allow():
+    return 0
+
+
+def profile_context(payload):
+    """When Claude calls a ktkit skill with `--profile 1|2`, hand that invocation's table to the model.
+
+    The typed form is caught by profile-switch.py on UserPromptExpansion; a
+    Skill tool call never fires that event, so this is the one place that sees
+    it (`tool_input.args`, T08). PreToolUse may add `additionalContext`.
+    """
+    ti = payload.get("tool_input") or {}
+    args = ti.get("args") if isinstance(ti.get("args"), str) else ""
+    if "--profile" not in args and "--engine" not in args:
+        return None
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+    import shlex
+    import models
+    try:
+        words = shlex.split(args)
+    except ValueError:
+        return None
+    repo = os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
+    return models.flag_context(words, repo)
+
+
+def allow_with(text):
+    json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}, sys.stdout)
+    sys.stdout.write("\n")
     return 0
 
 
@@ -175,11 +214,17 @@ def main():
         return allow()
     try:
         name = skill_name(payload)
-        if not name or name in EXEMPT:
+        if not name:
             return allow()
+        try:
+            extra = profile_context(payload)
+        except Exception:                                  # noqa: BLE001
+            extra = None
+        if name in EXEMPT:
+            return allow_with(extra) if extra else allow()
         gaps = missing(name)
         if not gaps:
-            return allow()
+            return allow_with(extra) if extra else allow()
         lines = ["⛔ /ktkit:%s did not start. ktkit has two required "
                  "dependencies and one is missing:" % name, ""]
         for gap in gaps:

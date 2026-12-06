@@ -30,6 +30,12 @@ Source may be English or Japanese. It **announces the exact source file** and tr
 <stem>_vi.<ext>        written beside the source; the original is untouched
 ```
 
+## Flags
+
+| Flag | What it does |
+| ---- | ------------ |
+| `--dispatch` | Runs the skill's core in one subagent on its cell, `middle.write`, instead of in your session. Off by default; ignored inside `/ktkit:chain`. |
+
 ## Do not
 
 | Anti-pattern | Why |

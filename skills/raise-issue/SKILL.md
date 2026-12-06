@@ -1,7 +1,7 @@
 ---
 name: raise-issue
 description: "Turn a messy problem description into a well-formed, AI-ready issue statement BEFORE any analysis. Triggers '/ktkit:raise-issue <description>', 'raise issue này lên', 'viết issue cho vấn đề này', 'frame lại cái bug này trước khi phân tích'. Handles bug reports, new requirements (NR) and change requirements (CR). Extracts the facts, verifies the code hints, locates the entry point from an anchor, asks only what it cannot resolve itself, then writes one Vietnamese issue file straight into the resolved directory — no confirm step before the write. RAISES ONLY — never diagnoses root cause, never proposes a fix, never writes spec or code."
-argument-hint: "[free-text description | --file <path>] [--issue <#N|url>] [--type bug|nr|cr] [--slug <n-desc>] [--out <dir>] [--no-ask]"
+argument-hint: "[free-text description | --file <path>] [--issue <#N|url>] [--type bug|nr|cr] [--slug <n-desc>] [--out <dir>] [--no-ask] [--dispatch]"
 user-invocable: true
 ---
 
@@ -39,6 +39,10 @@ $ARGUMENTS
 - **The issue file is written in Vietnamese.** It is local-only, gitignored, never pushed to GitHub.
 - Chat interaction with the user is Vietnamese.
 - Only the slug (folder/file name) is ASCII kebab-case.
+
+## The core in a dispatch — `--dispatch` (off by default)
+
+Typed, this skill's core runs here, in the lead, on the session's model. With `--dispatch`, the core runs instead in a `general-purpose` subagent on the cell `middle.write` — the lead parses the input, writes the brief, dispatches with the `pass:` line of `models.py resolve --cell middle.write --agent-type <that agent>`, and reads back only what the core reports — exactly as references/models.md, "Running a typed skill's core in a dispatch", says. Inside a `/ktkit:chain` run `--dispatch` is ignored.
 
 ## Arguments
 

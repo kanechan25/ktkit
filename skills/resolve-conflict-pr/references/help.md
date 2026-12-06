@@ -33,6 +33,7 @@ force-pushes or creates a branch.
 | ---- | ------------ |
 | `--report [<file.md>]` | Also writes the resolution table to a file. Off by default — the result is in the chat only. Bare: `.claude/claude/resolve-conflict-pr/pr-<N>-<head branch>.conflict.md`; with a path, that path. |
 | `--dry-run` | Resolves and runs every gate, then stops: no commit, no push. The worktree is kept and its path printed. |
+| `--dispatch` | Sends each hunk whose resolution is decided to the `conflict-resolver` agent — `middle.write` for one-sided and additive, `senior` for convergent and ruled intent. Already on when the repository has its own conflict-resolver agent. |
 
 ## When it rules instead of asking
 

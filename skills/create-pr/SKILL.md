@@ -1,7 +1,7 @@
 ---
 name: create-pr
 description: "Open a pull request from a branch into its target and write its title and body from the full bodies of the commits it carries — never from the code diff. Triggers '/ktkit:create-pr', 'tạo PR', 'tạo PR từ nhánh này vào dev', 'create a PR for this branch', 'open a PR from dev to main'. Source is the current branch or --from; target is --to, else `dev`, else `develop`. Also reads the issue the PR is for, related issues, free-form text in the arguments and what the current session already established. Writes English by default, Japanese with --lang ja, never Vietnamese. Pushes an unpushed source branch with a plain push. After the PR exists, always hands it to /ktkit:resolve-conflict-pr so a conflict with the target is resolved at once. Given a pull request URL, or when a PR for the same branches is already open, it hands that PR to /ktkit:pr-writeup to rewrite its title and body instead of opening a second one. Called by /ktkit:chain --full with the run's context file. Works in any repository; nothing about one repository is assumed."
-argument-hint: "[free-form context, issue #N or URL] [--from <branch>] [--to <branch>] [--mode simple|full] [--lang en|ja] [--issue <#N|url>] [--related <#N|url>] [--closes] [--draft] [--context <file>]"
+argument-hint: "[free-form context, issue #N or URL] [--from <branch>] [--to <branch>] [--mode simple|full] [--lang en|ja] [--issue <#N|url>] [--related <#N|url>] [--closes] [--draft] [--context <file>] [--dispatch]"
 user-invocable: true
 ---
 
@@ -40,6 +40,10 @@ and makes sure it does not sit there conflicting with its target.
    commits or the issue are written in.
 7. The only writes are: the push of the source branch, the PR itself, and what
    `/ktkit:resolve-conflict-pr` does. No issue is edited, commented on, labelled or closed.
+
+## The core in a dispatch — `--dispatch` (off by default)
+
+Typed, this skill's core runs here, in the lead, on the session's model. With `--dispatch`, the core runs instead in the agent `agents.py resolve --slot pr-writer` names (`general-purpose` when the roster has none) on the cell `middle.write` — the lead parses the input, writes the brief, dispatches with the `pass:` line of `models.py resolve --cell middle.write --agent-type <that agent>`, and reads back only what the core reports — exactly as references/models.md, "Running a typed skill's core in a dispatch", says. ⛔ **The dispatch is draft-only.** Its brief asks for one thing: return the title on the first line of the reply and the body after it — the `pr-writer` slot is read-only, so the core writes nothing. The brief names no forge or git command and the core runs none — it reads the commits, issues and context it is given and replies. The lead writes that reply to `<repo-root>/.claude/claude/pr-drafts/<head branch>.draft.md`, reads it, and runs every step after it itself: every forge write, every push and every git ref stays with the lead, exactly as the steps below describe for a typed run. Inside a `/ktkit:chain` run `--dispatch` is ignored.
 
 ## Arguments
 

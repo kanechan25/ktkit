@@ -1,0 +1,1393 @@
+#!/usr/bin/env python3
+"""Hand one task to the Codex engine: compose its brief, and check what comes back.
+
+The X transport is `codex exec` run by the lead from Bash (`references/models.md`,
+"Engine `codex`"). Codex never sees ktkit's skills, so the role it plays travels
+inside the brief: the role contract from `codex/skills/ktkit-<role>/SKILL.md` is
+embedded verbatim at the top (layer L0), with `${CLAUDE_PLUGIN_ROOT}` replaced
+by this plugin's absolute path. Under it come a header -- task, cell, engine,
+profile, attempt, and `role file:` when the repository has its own role -- a
+`rules:` line, a `reply:` line, and the lead's brief unchanged.
+
+    route.py one   --role <role> --brief <file> --task <id> [--cell <cell>]
+                   [--attempt <n>] [--profile 1|2] [--repo <dir>] [--data <dir>]
+                   [--base <chain-dir>] [--role-file <path>] [--out <brief file>]
+                   [--last <file codex writes its last message to>] [--skills-dir <dir>]
+                   [--decision]    cell, profile, attempt, role file and -o file from the task's last plan row
+    route.py check --role <role>                   the reply on stdin -> OK, or UNPARSEABLE (exit 1)
+    route.py show  --base <chain-dir> [--repo <dir>] [--json]
+    route.py plan  --base <chain-dir> --group <g> [--engine claude|codex|auto] [--profile 1|2]
+                   [--tight <pct>] [--margin <points>] [--wind-down <pct>] [--after-probe]
+                   [--readings <json file>] [--codex-callable auto|yes|no] [--repo <dir>] [--data <dir>]
+                   [--tasks <task file>] [--transport o] [--keep-open] [--challenge]
+    route.py fallback --base <chain-dir> --task <id> --exit <status> [--group <g>] [--attempt <n>] [--key <key>]
+                   [--role <role>] [--reply-file <file>] [--stderr-file <file>] [--no-diff] [--read-only]
+    route.py vcs   --repo <dir> --snapshot [--remote <r> --branch <b>]
+    route.py vcs   --repo <dir> --since <sha> [--started <epoch>] [--remote <r> --branch <b> --remote-sha <sha>]
+                   [--ignore <sha> ...]
+
+`plan` decides, for every task of one `parallel_group` in `<chain-dir>/execution.yml`,
+which engine runs it and how, from one quota snapshot (references/models.md,
+"Classes" and "Routing"), and prints one JSON line per task. It is the only source
+of a Codex command line. With the engine mode `claude` -- the plugin's default --
+it routes nothing and no skill calls it. Each decision is appended to
+`<chain-dir>/route.jsonl`; `cost_log.py render` reports them.
+
+`fallback` records and prints the 9.8 contract's answer after one Codex call.
+`vcs` is the lead-side evidence a worker committed or pushed: it prints
+`VIOLATION` (exit 1) when HEAD moved past `--since`, or the remote ref moved.
+
+`one` prints the brief (or writes it to --out) and then, on its last line, the
+`codex exec` command for the cell on the codex engine, from `models.py argv`:
+the brief goes on stdin, the rollout is kept (no `--ephemeral`), read-only roles
+run `-s read-only`, roles that edit run `-s workspace-write`. A worker brief
+missing one of the five slots is refused (`MISSING-SLOT`, exit 2): the lead
+completes it first. A slot is a line `files: <text>`, or `files:`, `## files` or
+`**files**` alone with its text on the lines under it; a slot with no text, or
+given twice, is missing, and `test: none -- <why>` fills the test slot of a task
+with nothing to test first. `${CLAUDE_PLUGIN_ROOT}` is made absolute in the
+contract and in the brief. Without `--base` there is no run directory, so the
+contract's checkpoint rules are dropped rather than sent with `<chain-dir>` in
+them, and the header says `checkpoint: none`.
+
+`show` prints the two quota readings a routing decision would read -- Claude's
+from `quota.py --json`, Codex's from `codex_quota.py` -- the engine mode in
+force, and the source of each value. `show` decides nothing.
+
+When a Codex call goes wrong (contract for the step that wires it; nothing
+here runs a call):
+
+    Codex refuses the model                 the same cell, engine claude, `fallback_from: codex`
+    exit status not 0, or no diff from an   one rerun on claude, `fallback_from: codex`; not an
+    editing role                            escalation -- the cell and the attempt count stay
+
+`fallback()` below is that table as code.
+
+Roles: worker, bulk-edit, reviewer, critic, resolver, translate.
+
+Stdlib only, Python 3.9.
+"""
+import argparse
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+
+ROLES = {
+    # role: (default cell, codex sandbox)
+    "worker": ("junior", "workspace-write"),
+    "bulk-edit": ("junior", "workspace-write"),
+    "reviewer": ("senior", "read-only"),
+    "critic": ("senior", "read-only"),
+    "resolver": ("junior.find", "read-only"),
+    "translate": ("middle.write", "workspace-write"),
+}
+SLOTS = ("files", "interfaces", "acceptance", "test", "verify")
+RULES = "rules: no commit, no push, no branch, no stash -- the lead commits; change nothing outside the brief"
+REPLY_LINE = "reply: exactly the format at the top of this brief, and nothing else"
+
+D = r"\s+[—-]\s+"
+CITE = r".*?\S:\d+"                         # a path:line; the path may hold spaces
+REPLY = {
+    "worker": re.compile(r"\A(?:DONE:\s+\S+%sfiles:\s+.+%sverify:\s+PASS|FAILED:\s+\S+%sverify:\s+.+%s.+"
+                         r"|BLOCKED:\s+\S+%smissing:\s+.+%s.+|PAUSED:\s+\S+%snext:\s+.+%s(?:wind-down|paused))\Z"
+                         % (D, D, D, D, D, D, D, D)),
+    "bulk-edit": re.compile(r"\A(?:EDITED:\s+\d+ files%sverify:\s+PASS|FAILED:\s+\d+ files edited%sverify:\s+.+%s.+"
+                            r"|BLOCKED:\s+missing:\s+.+%s.+)\Z" % (D, D, D, D)),
+    "translate": re.compile(r"\A(?:TRANSLATED:\s+.+?%s\d+ lines%skept:\s+\d+ technical tokens"
+                            r"|BLOCKED:\s+missing:\s+.+%s.+)\Z" % (D, D, D)),
+}
+# The resolver's three lines, as agents/escalation-resolver.md publishes them -- every field, not a prefix.
+RESOLVER = (
+    re.compile(r'\ARESOLVED:\s+.+?%s%s(?:\s*[,;]\s*%s)*%s".+"\Z' % (D, CITE, CITE, D)),
+    re.compile(r"\AUNRESOLVED:\s+tried\s+.+\s+with terms\s+.+%snothing addresses it\.?\Z" % D),
+    re.compile(r"\AEXTERNAL:\s+.+%sthe answer depends on it because\s+.+\Z" % D),
+)
+EXTRA_QUESTIONS = re.compile(r"\AEXTRA-QUESTIONS:\s+\d+ more were passed; dispatch them separately\.?\Z")
+BULLET = re.compile(r"\A[-*]\s+.*\S:\d+")   # a bullet line carries its own path:line
+FINDING = re.compile(r"\AFINDING:\s+(HIGH|MEDIUM|LOW)%s(%s)%s.+\Z" % (D, CITE, D))
+VERDICT = re.compile(r"\AVERDICT:\s+(?:APPROVE|CHANGES%s(\d+) findings)\Z" % D)
+CRITIC = (re.compile(r"\AOBJECTION:\s+.+%s.+\Z" % D), re.compile(r"\AALTERNATIVE:\s+.+\Z"),
+          re.compile(r"\AWRONG-IF:\s+.+\Z"), re.compile(r"\AVERDICT:\s+(?:UPHOLD|OVERTURN|UNDECIDED)\Z"))
+
+
+def resolver_ok(lines):
+    """The resolver contract: one of three full lines; after RESOLVED at most five bullets with a path:line;
+    an `EXTRA-QUESTIONS` line may close it."""
+    if lines and EXTRA_QUESTIONS.match(lines[-1]):
+        lines = lines[:-1]
+    if not lines:
+        return False
+    kind = next((i for i, p in enumerate(RESOLVER) if p.match(lines[0])), None)
+    if kind is None:
+        return False
+    rest = lines[1:]
+    if kind != 0:
+        return not rest
+    return len(rest) <= 5 and all(BULLET.match(l) for l in rest)
+
+
+def contract_path(role):
+    return os.path.join(ROOT, "codex", "skills", "ktkit-%s" % role, "SKILL.md")
+
+
+def contract(role):
+    """The role contract's body -- frontmatter dropped -- with the plugin root made absolute."""
+    text = io.open(contract_path(role), encoding="utf-8").read()
+    if text.startswith("---\n"):
+        text = text.split("\n---\n", 1)[1]
+    return text.replace("${CLAUDE_PLUGIN_ROOT}", ROOT).strip() + "\n"
+
+
+_NAMES = "|".join(SLOTS)
+SLOT_COLON = re.compile(r"^\s*(?:#+\s*|[-*]\s*)?\**(%s)\**\s*:\s*(.*)$" % _NAMES, re.I)
+SLOT_HEADING = re.compile(r"^\s*(?:#+\s*\**(%s)\**|\*\*(%s)\*\*)\s*$" % (_NAMES, _NAMES), re.I)
+
+
+def slot_values(brief):
+    """{slot: [text, ...]} of a brief. A slot is a line `files: <text>`, or `files:`, `## files` or `**files**`
+    alone, whose text is the lines under it up to the next slot or heading. A slot given twice keeps both."""
+    values, current = {}, None
+    for line in brief.splitlines():
+        m = SLOT_COLON.match(line)
+        h = None if m else SLOT_HEADING.match(line)
+        if m or h:
+            current = (m.group(1) if m else (h.group(1) or h.group(2))).lower()
+            values.setdefault(current, []).append((m.group(2) if m else "").strip())
+            continue
+        if re.match(r"^\s*#", line):
+            current = None
+            continue
+        if current and line.strip():
+            values[current][-1] = (values[current][-1] + " " + line.strip()).strip()
+    return values
+
+
+def missing_slots(brief):
+    """The five slots a brief does not fill: absent, given with no text, or given twice. `test: none -- <why>` fills
+    the test slot of a task with nothing to test first; a bare `none` does not."""
+    values = slot_values(brief)
+    gone = []
+    for s in SLOTS:
+        texts = values.get(s) or []
+        if len(texts) != 1 or not texts[0]:
+            gone.append(s)
+        elif s == "test" and re.match(r"(?i)\Anone\b", texts[0]) and not re.match(r"(?i)\Anone\s+[—-]+\s+\S", texts[0]):
+            gone.append(s)                  # `none` must say why: `none — <why>`
+    return gone
+
+
+CHECKPOINT = re.compile(r"\n## Checkpoint rules.*?(?=\n## |\Z)", re.S)
+
+
+def check(role, reply):
+    """True when `reply` follows the role's reply format, every field of it."""
+    lines = [l.strip() for l in (reply or "").splitlines() if l.strip()]
+    if not lines:
+        return False
+    if role == "reviewer":
+        if not VERDICT.match(lines[-1]):
+            return False
+        findings = lines[:-1]
+        if not all(FINDING.match(l) for l in findings):
+            return False
+        m = VERDICT.match(lines[-1])
+        serious = [l for l in findings if FINDING.match(l).group(1) in ("HIGH", "MEDIUM")]
+        if m.group(1) is None:
+            return not serious                # APPROVE only with no HIGH or MEDIUM finding
+        return bool(serious) and int(m.group(1)) == len(findings)
+    if role == "critic":
+        return len(lines) == 4 and all(p.match(l) for p, l in zip(CRITIC, lines))
+    if role == "resolver":
+        return resolver_ok(lines)
+    if not REPLY[role].match(lines[0]):
+        return False
+    rest = lines[1:]
+    if role == "translate":
+        return not rest
+    return len(rest) <= 5 and all(BULLET.match(l) for l in rest)
+
+
+def fallback(exit_status, stderr="", diff=True, editing=True):
+    """What the lead does after one Codex call: None when the result stands, else the rerun on claude."""
+    refused = re.search(r"model\b.*\b(not (supported|found|available)|does not exist|unknown|invalid)",
+                        stderr or "", re.I)
+    if refused:
+        return {"engine": "claude", "fallback_from": "codex", "reason": "model refused", "escalation": False}
+    if exit_status != 0 and QUOTA_ERROR.search(stderr or ""):
+        # A refusal for quota is Codex `out` until a newer reading says otherwise (ĐP §6.2).
+        return {"engine": "claude", "fallback_from": "codex", "reason": "quota", "escalation": False}
+    if exit_status != 0:
+        return {"engine": "claude", "fallback_from": "codex", "reason": "exit %d" % exit_status, "escalation": False}
+    if editing and not diff:
+        return {"engine": "claude", "fallback_from": "codex", "reason": "no diff", "escalation": False}
+    return None
+
+
+def decision_of(base, task):
+    """The last `plan` row for a task in <base>/route.jsonl, or None."""
+    rows = [r for r in read_jsonl(os.path.join(base, "route.jsonl")) if r.get("kind") == "route" and r.get("task") == task]
+    return rows[-1] if rows else None
+
+
+def discovered_dirs(repo):
+    """Skill directories `codex exec` was seen to load (probe N1, ~/.agents/skills and <repo>/.agents/skills)."""
+    out = [os.path.realpath(os.path.expanduser("~/.agents/skills"))]
+    if repo:
+        out.append(os.path.realpath(os.path.join(repo, ".agents", "skills")))
+    return out
+
+
+def skill_line_for(role, skills_dir=None, repo=None):
+    """`$ktkit-<role>` when the brief may name the role instead of embedding it, else None (L0).
+
+    Only when the L2 copy of that role is current (`codex_setup.py skill-line`), and only for a
+    contract with nothing left to fill in: an installed copy keeps `${CLAUDE_PLUGIN_ROOT}` and
+    `<chain-dir>` literal, which only the embedded text gets resolved -- so the worker, whose
+    checkpoint rules hold both, always travels as L0.
+    """
+    raw = io.open(contract_path(role), encoding="utf-8").read()
+    if "${CLAUDE_PLUGIN_ROOT}" in raw or "<chain-dir>" in raw:
+        return None
+    if skills_dir and os.path.realpath(os.path.expanduser(skills_dir)) not in discovered_dirs(repo):
+        return None                         # a copy Codex was never shown to load: keep the embedded text
+    try:
+        import codex_setup
+        return codex_setup.skill_line(role, skills_dir)
+    except Exception:                                            # noqa: BLE001
+        return None
+
+
+def cmd_one(a):
+    import models
+    cell, sandbox = ROLES[a.role]
+    cell = a.cell or cell
+    row = None
+    if a.decision:
+        if not a.base:
+            print("NO-BASE  --decision reads <chain-dir>/route.jsonl: pass --base")
+            return 2
+        row = decision_of(a.base, a.task)
+        if not row or row.get("engine") != "codex":
+            print("NO-DECISION  the last plan row of %s does not send it to codex -- run `route.py plan` first" % a.task)
+            return 2
+        # The brief and the command come from the decision itself: the same cell, profile, pair and files.
+        if row.get("role") and row["role"] != a.role:
+            print("ROLE-MISMATCH  the plan sends %s as role %s, not %s -- use the decision's role"
+                  % (a.task, row["role"], a.role))
+            return 2
+        cell, sandbox = row["cell"], row.get("sandbox") or sandbox
+        a.profile, a.attempt = row.get("profile") or a.profile, str(row.get("attempt") or a.attempt)
+        a.last = a.last or row.get("last")
+        if row.get("role_file") and not a.role_file:
+            a.role_file = row["role_file"]
+    brief = io.open(a.brief, encoding="utf-8").read()
+    if a.role == "worker":
+        gone = missing_slots(brief)
+        if gone:
+            print("MISSING-SLOT  %s -- complete the brief before handing it to any worker" % ", ".join(gone))
+            return 2
+    ctx = models.Context(a.repo, a.profile, a.data)
+    try:
+        r = ctx.resolve(cell, "codex")
+    except KeyError as exc:
+        print("NO-CELL  %s" % exc.args[0])
+        return 2
+    body = contract(a.role)
+    layer = "L0"
+    line = skill_line_for(a.role, a.skills_dir, a.repo)
+    if line:
+        # L2: the installed copy matches this plugin's version, so naming the skill replaces the text (RB53).
+        body, layer = line + "\n", "L2"
+    head = ["task: %s · cell: %s · engine: codex · model: %s · effort: %s · profile: %d · attempt: %s"
+            % (a.task, r["cell"], r["model"], r["effort"], r["profile"], a.attempt)]
+    if row and row.get("key"):
+        head.append("key: %s run: %s" % (row["key"], os.path.abspath(a.base)))
+    if a.base:
+        body = body.replace("<chain-dir>", os.path.abspath(a.base))
+    elif "<chain-dir>" in body:
+        # No run directory, no checkpoint file: the rules that write one are dropped, never sent half-filled.
+        body = CHECKPOINT.sub("", body).rstrip() + "\n"
+        head.append("checkpoint: none -- no run directory; ignore any PAUSED reply")
+    brief = brief.replace("${CLAUDE_PLUGIN_ROOT}", ROOT)
+    if a.role_file:
+        head.append("role file: %s -- read it; where it disagrees with the contract above, the contract's reply "
+                    "format wins" % os.path.abspath(a.role_file))
+    head += [RULES, REPLY_LINE]
+    text = body + "\n---\n\n" + "\n".join(head) + "\n\n" + brief.rstrip("\n") + "\n"
+    last = a.last or os.path.join(os.path.abspath(a.base or "."), "codex-%s-a%s.last" % (a.task, a.attempt))
+    argv = models.codex_argv(r["model"], r["effort"], ctx.repo, last, sandbox)
+    if row and argv != row.get("argv"):
+        print("DECISION-MISMATCH  the command composed now differs from the plan's -- plan the group again")
+        return 2
+    if a.out:
+        io.open(a.out, "w", encoding="utf-8").write(text)
+        print("BRIEF  %s (%d chars, contract %d chars, %s)" % (a.out, len(text), len(body), layer))
+    else:
+        sys.stdout.write(text + "\n")
+    print(" ".join(shlex.quote(x) for x in argv) + (" < %s" % shlex.quote(a.out) if a.out else ""))
+    return 0
+
+
+def cmd_check(a):
+    reply = sys.stdin.read()
+    if check(a.role, reply):
+        print("OK")
+        return 0
+    first = next((l.strip() for l in reply.splitlines() if l.strip()), "")
+    print("UNPARSEABLE  first line: %r" % first[:120])
+    return 1
+
+
+def claude_reading():
+    """{state, percent, kind, minutes, resets_at, age_seconds, credential, reason, source} from `quota.py --json`.
+
+    `percent` is the highest `active` row, and only when quota.py says OK. A cached
+    reading (STALE) keeps its number in `last_percent` and `percent` is None, as on
+    the Codex side; SKIP keeps quota.py's own reason.
+    """
+    out = {"percent": None, "last_percent": None, "kind": None, "minutes": None, "resets_at": None,
+           "age_seconds": None, "credential": None, "source": "quota.py --json"}
+    try:
+        p = subprocess.run([sys.executable, os.path.join(HERE, "quota.py"), "--json"],
+                           capture_output=True, text=True, timeout=20)
+        data = json.loads(p.stdout or "null")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return dict(out, state="SKIP", reason="quota.py unreadable: %s" % exc.__class__.__name__)
+    if not isinstance(data, dict):
+        return dict(out, state="SKIP", reason="quota.py --json printed no object")
+    status = data.get("status") if data.get("status") in ("OK", "STALE", "SKIP") else "SKIP"
+    out.update(age_seconds=data.get("age_seconds") if isinstance(data.get("age_seconds"), (int, float)) else None,
+               credential=data.get("credential_source") if isinstance(data.get("credential_source"), str) else None)
+    if status == "SKIP":
+        why = data.get("reason") if isinstance(data.get("reason"), str) else "quota.py status %s" % data.get("status")
+        return dict(out, state="SKIP", reason=why)
+    rows = data.get("limits") if isinstance(data.get("limits"), list) else []
+    active = [w for w in rows if isinstance(w, dict) and w.get("active") is True
+              and isinstance(w.get("percent"), (int, float)) and not isinstance(w.get("percent"), bool)]
+    if not active:
+        return dict(out, state="SKIP", reason="no active row in quota.py --json")
+    top = max(active, key=lambda w: w["percent"])
+    out.update(kind=top.get("kind"), minutes=top.get("minutes"), resets_at=top.get("resets_at"))
+    if status == "STALE":
+        return dict(out, state="STALE", last_percent=top["percent"],
+                    reason="quota.py served a cached reading %ss old" % out["age_seconds"])
+    return dict(out, percent=top["percent"], state="OK", reason=None)
+
+
+def cmd_show(a):
+    import codex_quota
+    import models
+    c = claude_reading()
+    q = codex_quota.read()
+    ctx = models.Context(a.repo, None, a.data, engine=a.engine)
+    out = {"mode": ctx.engine, "mode_source": ctx.engine_source, "claude": c, "codex": q}
+    if a.json:
+        print(json.dumps(out, sort_keys=True))
+        return 0
+    print("Engine mode: %s (source: %s)%s" % (ctx.engine, ctx.engine_source,
+                                              " -- nothing is routed to Codex" if ctx.engine == "claude" else ""))
+    for name, r in (("Claude", c), ("Codex", q)):
+        pct = "%s%%" % r["percent"] if r.get("percent") is not None else (
+            "unknown (last %s%%)" % r["last_percent"] if r.get("last_percent") is not None else "unknown")
+        why = r.get("reason") or "%s window, resets %s" % (r.get("kind") or "%s-minute" % r.get("window_minutes"),
+                                                         r.get("resets_at"))
+        print("%-7s %s · %s · %s · source: %s" % (name + ":", pct, r.get("state"), why, r.get("source")))
+    return 0
+
+
+# ---------------------------------------------------------------- routing (G11, G12)
+
+# Each action's class (references/models.md, "Classes"; ĐP §5). `script` and `session` produce no engine
+# dispatch. A12 is `pin` when the repository has its own reviewer, `cross` otherwise and as the second eye;
+# A22 is `pin` as the lead's own ruling and `cross` as the independent critic (`variant: critic`).
+CLASSES = {
+    "A01": "script", "A02": "spill", "A03": "spill", "A04": "pin", "A05": "pin", "A06": "pin", "A07": "pin",
+    "A08": "share", "A09": "share", "A10": "script", "A11": "pin", "A12": "cross", "A13": "share", "A14": "pin",
+    "A15": "pin", "A16": "pin", "A17": "pin", "A18": "pin", "A19": "spill", "A20": "pin", "A21": "share",
+    "A22": "pin", "A23": "session", "A24": "cross",
+}
+# The Codex role contract that carries each action, and whether it only reads.
+ACTION_ROLE = {"A02": "resolver", "A03": "resolver", "A08": "worker", "A09": "worker", "A13": "worker",
+               "A21": "bulk-edit", "A19": "translate", "A12": "reviewer", "A22": "critic", "A24": "critic"}
+READ_ONLY = {"A02", "A03", "A12", "A22", "A24"}
+# The Claude cell of an action that is not a worker's (ĐP §5: a lookup is `junior.find`, a survey `middle.find`).
+ACTION_CELL = {"A02": "junior.find", "A03": "middle.find", "A12": "senior", "A22": "senior", "A24": "senior",
+               "A19": "middle.write"}
+LEVEL_CELL = {"junior": "junior", "middle": "middle.write", "senior": "senior"}
+RAISE = {"junior": "middle.write", "middle.write": "senior", "middle": "senior"}
+FAIL = ("gate-fail", "guard-violation")
+QUOTA_ERROR = re.compile(r"rate.?limit|usage limit|quota|too many requests|\b429\b", re.I)
+
+
+def scalar(v):
+    """A YAML scalar as ktkit writes it: surrounding quotes removed."""
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        v = v[1:-1]
+    return v
+
+
+def read_execution(base, path=None):
+    """{task: fields} in file order, from the execution.yml subset ktkit writes: `T03:` then `  key: value`,
+    and `attempts:` as `    - {n: 1, cell: junior, profile: 2, verdict: gate-fail, engine: codex}`.
+    `attempts: []` is an empty list; quoted scalars lose their quotes."""
+    path = path or os.path.join(base, "execution.yml")
+    tasks, order, cur = {}, [], None
+    if not os.path.isfile(path):
+        return tasks, order
+    for raw in io.open(path, encoding="utf-8", errors="replace"):
+        line = raw.split(" #", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        top = re.match(r"^([A-Za-z0-9._-]+):\s*$", line)
+        if top:
+            cur = top.group(1)
+            tasks[cur] = {"attempts": []}
+            order.append(cur)
+            continue
+        if cur is None:
+            continue
+        item = re.match(r"^\s+-\s*\{(.*)\}\s*$", line)
+        if item:
+            att = {}
+            for part in item.group(1).split(","):
+                if ":" in part:
+                    k, v = part.split(":", 1)
+                    att[k.strip()] = scalar(v)
+            tasks[cur]["attempts"].append(att)
+            continue
+        kv = re.match(r"^\s+([A-Za-z_]+):\s*(.*)$", line)
+        if kv and kv.group(2):
+            key, value = kv.group(1), scalar(kv.group(2))
+            if key == "attempts":
+                if value.replace(" ", "") != "[]":
+                    tasks[cur]["_bad_attempts"] = value   # anything but `[]` is unreadable, never "no attempt"
+                continue                    # `attempts: []` -- the list stays empty
+            tasks[cur][key] = value
+    return tasks, order
+
+
+def norm_path(p):
+    p = p.strip().strip("`")
+    return os.path.normpath(p[2:] if p.startswith("./") else p) if p else ""
+
+
+def repo_rel(path, root):
+    """One spelling per file: an absolute path inside the repository becomes repository-relative."""
+    if os.path.isabs(path):
+        real = os.path.realpath(path)
+        if real == root or real.startswith(root + os.sep):
+            return os.path.relpath(real, root)
+    return path
+
+
+def task_files(base, fields):
+    """The task's files, normalised: its `files:` key, else the `files` slot of its brief."""
+    if fields.get("files"):
+        return sorted({norm_path(p) for p in fields["files"].split(",") if norm_path(p)})
+    brief = fields.get("brief")
+    if not brief:
+        return []
+    path = brief if os.path.isabs(brief) else os.path.join(base, brief)
+    try:
+        text = io.open(path, encoding="utf-8").read()
+    except OSError:
+        return []
+    out, inside = [], False
+    for line in text.splitlines():
+        head = re.match(r"^\s*(?:[#>*\-|]+\s*)*\**\s*(%s)\b\**\s*[:|]?\s*(.*)$" % "|".join(SLOTS), line, re.I)
+        if head:
+            inside = head.group(1).lower() == "files"
+            rest = head.group(2)
+            if inside and rest:
+                out += path_tokens(rest)
+            continue
+        if inside:
+            out += path_tokens(line)
+    return sorted({norm_path(p) for p in out})
+
+
+def path_tokens(text):
+    """Every path-shaped token of a `files` slot line, extension or not (`Makefile`, `bin/run`)."""
+    return [w.strip("`*") for w in re.split(r"[,\s]+", text)
+            if re.match(r"\A`?[\w.][\w./-]*`?\Z", w.strip("*")) and not re.match(r"\A\d+\Z", w)]
+
+
+def problems_of(fields):
+    """Fields of a task the router cannot read, named -- the task is not routed, never routed by a guess."""
+    import models
+    out = []
+    if fields.get("action") and fields["action"] not in CLASSES:
+        out.append("action `%s` is not one of A01-A24" % fields["action"])
+    if fields.get("cell") and fields["cell"] not in models.CELLS:
+        out.append("cell `%s` is not a cell" % fields["cell"])
+    if fields.get("level") and fields["level"] not in LEVEL_CELL:
+        out.append("level `%s` is not junior, middle or senior" % fields["level"])
+    if fields.get("engine") and fields["engine"] != "claude":
+        out.append("engine `%s` -- a task may only be held on claude" % fields["engine"])
+    if fields.get("_bad_attempts"):
+        out.append("attempts `%s` is neither `[]` nor a list of {key: value} items" % fields["_bad_attempts"])
+    for i, att in enumerate(fields.get("attempts") or []):
+        if not isinstance(att, dict):
+            out.append("attempt %d is not a {key: value} item" % (i + 1))
+        elif att.get("cell") and att["cell"] not in models.CELLS:
+            out.append("attempt %d names cell `%s`" % (i + 1, att["cell"]))
+    return out
+
+
+def base_cell(fields):
+    if fields.get("cell"):
+        return fields["cell"]
+    action = fields.get("action") or "A08"
+    if action in ACTION_CELL and not fields.get("level"):
+        return ACTION_CELL[action]
+    return LEVEL_CELL.get(fields.get("level") or "junior", "junior")
+
+
+def current_cell(fields, profile):
+    """The cell the next attempt runs on, counting only the attempts made on `profile`: the level's cell,
+    raised after two failures on one cell; None past the `senior` ceiling. Attempts of another profile stay
+    in the record and do not count (a rerun on another profile starts again at the level's cell)."""
+    cell = base_cell(fields)
+    here = [a for a in fields.get("attempts") or [] if str(a.get("profile")) == str(profile)]
+    if fields.get("cell"):
+        # An explicit cell is the caller's schedule (the BUG lane's attempt 3 on `senior`): never raised here;
+        # two failures on it in this profile end the task only when it is `senior`.
+        fails = [a for a in here if a.get("cell") == fields["cell"] and a.get("verdict") in FAIL]
+        return None if fields["cell"] == "senior" and len(fails) >= 2 else fields["cell"]
+    if here and here[-1].get("cell"):
+        cell = here[-1]["cell"]             # the cell this profile's attempts had reached
+    while True:
+        fails = [a for a in here if a.get("cell") == cell and a.get("verdict") in FAIL]
+        if len(fails) < 2:
+            return cell
+        cell = RAISE.get(cell)
+        if cell is None:
+            return None
+
+
+def quota_state(reading, side, tight, wind_down, callable_=True):
+    """(state, note): ok / tight / out for Claude; ok / tight / out / unknown for Codex."""
+    r = reading if isinstance(reading, dict) else {}
+    pct = r.get("percent")
+    number = isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct == pct
+    if side == "claude":
+        if r.get("state") != "OK" or not number:
+            return "ok", "Claude reading %s -- treated as ok; the wind-down gate still watches" % (r.get("state") or "SKIP")
+        if pct >= wind_down:
+            return "out", "Claude at %s%%" % pct
+        return ("tight" if pct >= tight else "ok"), None
+    if not callable_:
+        return "out", "Codex is not callable here"
+    if r.get("reached"):
+        return "out", "Codex rate limit reached (%s)" % r.get("reached")
+    if r.get("state") != "OK" or not number:
+        return "unknown", "Codex reading %s" % (r.get("state") or "SKIP")
+    return ("tight" if pct >= tight else "ok"), None
+
+
+def pct_of(reading):
+    r = reading if isinstance(reading, dict) else {}
+    p = r.get("percent")
+    return p if r.get("state") == "OK" and isinstance(p, (int, float)) and not isinstance(p, bool) and p == p else None
+
+
+def preflight_verdict(base):
+    """(callable or None, reason) from `<chain-dir>/executor-preflight.txt`, the step-00 run of
+    `preflight.py --groups executor`; None when it was not run."""
+    path = os.path.join(base, "executor-preflight.txt")
+    try:
+        text = io.open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return None, "preflight executor not run"
+    for line in text.splitlines():
+        if "codex executor" in line:
+            if line.lstrip().startswith("PASS"):
+                return True, "preflight executor PASS"
+            return False, "preflight executor: %s" % line.strip()[:200]
+    return None, "preflight executor output has no codex executor line"
+
+
+def codex_callable(choice, repo, base=None):
+    """(callable, reason). `auto`: the step-00 preflight when it ran, else codex on PATH and no settings
+    file forbidding unsandboxed commands."""
+    if choice in ("yes", "no"):
+        return choice == "yes", "given"
+    if base:
+        verdict, why = preflight_verdict(base)
+        if verdict is not None:
+            return verdict, why
+    if not shutil.which("codex"):
+        return False, "codex is not on PATH"
+    import models
+    for status, _check, detail in models.codex_environment(repo or os.getcwd()):
+        if status == "SKEW":
+            return False, detail
+    return True, "codex on PATH"
+
+
+def quota_fallback_since(base, reading):
+    """The time of a Codex call refused for quota in this run that no newer reading has answered, or None."""
+    rows = [r for r in read_jsonl(os.path.join(base, "route.jsonl")) if r.get("kind") == "fallback"
+            and (r.get("decision") or {}).get("reason") == "quota"]
+    if not rows:
+        return None
+    last = rows[-1].get("epoch") or 0
+    if (reading or {}).get("state") != "OK":
+        return last                         # only a usable newer reading answers a refusal
+    when = quota_event_time((reading or {}).get("source"))
+    return None if when is not None and when > last else last
+
+
+def quota_event_time(path):
+    """Epoch seconds of the last `token_count` event with rate limits in a rollout, or None."""
+    import calendar
+    if not path:
+        return None
+    try:
+        with io.open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - 2 * 1024 * 1024))
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return None
+    for raw in reversed(lines):
+        if b'"token_count"' not in raw:
+            continue
+        try:
+            d = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        p = d.get("payload") if isinstance(d, dict) else None
+        stamp = d.get("timestamp") if isinstance(d, dict) else None
+        if isinstance(p, dict) and isinstance(p.get("rate_limits"), dict) and isinstance(stamp, str):
+            try:
+                return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                return None
+    return None
+
+
+def latest_routes(base):
+    """{(group, task): the last route row}; a superseded decision does not count."""
+    out = {}
+    for r in read_jsonl(os.path.join(base, "route.jsonl")):
+        if r.get("kind") == "route":
+            out[(r.get("group"), r.get("task"))] = r
+    return out
+
+
+def previous_group_engine(base, group):
+    """The engine most `share` tasks of the last other group went to, from each task's last decision;
+    a tie is claude."""
+    rows = [r for (g, _t), r in latest_routes(base).items() if g != group and r.get("class") == "share"
+            and r.get("engine") in ("claude", "codex")]
+    if not rows:
+        return None
+    last = max(rows, key=lambda r: r.get("at") or "").get("group")
+    engines = [r["engine"] for r in rows if r.get("group") == last]
+    c, x = engines.count("claude"), engines.count("codex")
+    return "codex" if x > c else "claude"
+
+
+def read_jsonl(path):
+    out = []
+    try:
+        for line in io.open(path, encoding="utf-8", errors="replace"):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                out.append(row)
+    except OSError:
+        pass
+    return out
+
+
+def share_engine(mode, cs, xs, cpct, xpct, margin, prev):
+    """(engine, reason) for a `share` task once both states are known (ĐP §6.3 and §10 step 9)."""
+    if mode == "codex":
+        return ("codex", "mode codex, Codex ok") if xs == "ok" else ("claude", "mode codex, Codex %s" % xs)
+    if cs == "tight" and xs == "ok":
+        return "codex", "Claude tight, Codex ok"
+    if cs == "ok" and xs == "tight":
+        return "claude", "Codex tight, Claude ok"
+    if cs == "tight" and xs == "tight":
+        if cpct is not None and xpct is not None and xpct < cpct:
+            return "codex", "both tight, Codex lower (%s%% < %s%%)" % (xpct, cpct)
+        return "claude", "both tight, Claude lower or equal -- no margin"
+    if cpct is None or xpct is None:
+        return (prev or "claude"), "both ok, one side has no number -- %s" % ("the previous group's engine" if prev else "claude")
+    if abs(cpct - xpct) < margin:
+        return (prev or "claude"), "both ok, within the %s-point margin -- %s" % (
+            margin, "the previous group's engine" if prev else "claude")
+    return ("codex" if xpct < cpct else "claude"), "both ok, lower pressure (Claude %s%%, Codex %s%%)" % (cpct, xpct)
+
+
+def klass_of(fields):
+    """The class of this task's action, with the variants ĐP §5 splits A12 and A22 into."""
+    action = fields.get("action") or "A08"
+    klass = CLASSES.get(action, "pin")
+    if action == "A12":
+        repo_reviewer = fields.get("reviewer") == "repo" or (
+            fields.get("agent_source") in ("map", "auto", "lead") and fields.get("variant") != "second-eye")
+        if fields.get("variant") == "second-eye":
+            return "cross"
+        return "pin" if repo_reviewer else "cross"
+    if action == "A22":
+        return "cross" if fields.get("variant") == "critic" else "pin"
+    return klass
+
+
+def role_file_of(fields, repo):
+    """The agent file a strong match's task carries to Codex: `agent_file` when it exists in the repository,
+    else None -- the task then stays on Claude (a role file is never a guess from the agent's name)."""
+    path = fields.get("agent_file") or fields.get("role_file")
+    if not path:
+        return None
+    full = path if os.path.isabs(path) else os.path.join(repo or "", path)
+    return path if os.path.isfile(full) else None
+
+
+TOUCHES = ("contract", "schema", "migration")
+
+
+def author_engine(base, tid, fields):
+    """(engine, source) of whoever wrote what a `cross` task judges (ĐP §7 row 4, TB 15.4).
+
+    A spec, plan or fix.md (A24) is a phase skill's: claude. A diff is its task's last attempt that
+    produced it -- `author:` when the lead wrote it down, else the engine of the task's last attempt
+    in `execution.yml`, else of its last Codex or Claude dispatch row in `cost.jsonl` (a fallback that
+    switched engines leaves the switched-to engine as the author). Unknown is reported, never guessed."""
+    if fields.get("author") in ("claude", "codex"):
+        return fields["author"], "author field"
+    if (fields.get("action") or "") == "A24":
+        return "claude", "spec, plan and fix.md are written by Claude phase skills"
+    if (fields.get("action") or "") == "A22":
+        return "claude", "a ruling of the lead, which is Claude"
+    subject = fields.get("of") or tid
+    tasks, _order = read_execution(base)
+    atts = (tasks.get(subject) or {}).get("attempts") or []
+    want = fields.get("of_attempt") or (atts[-1].get("n") if atts else None)
+    rows = [r for r in read_jsonl(os.path.join(base, "cost.jsonl"))
+            if r.get("kind") == "dispatch" and r.get("task") == subject and r.get("slot") != "reviewer"
+            and (want is None or str(r.get("attempt")) == str(want))]
+    by_cost = (rows[-1].get("engine") or "claude") if rows else None
+    att = next((x for x in reversed(atts) if str(x.get("n")) == str(want)), None) if want is not None else None
+    by_att = att.get("engine") if att else None
+    if by_att and by_cost and by_att != by_cost:
+        return None, ("attempt %s of %s says %s, cost.jsonl says %s -- the diff's author is not settled"
+                      % (want, subject, by_att, by_cost))
+    if by_att:
+        return by_att, "attempt %s of %s" % (want, subject)
+    if by_cost:
+        return by_cost, "cost.jsonl, attempt %s of %s" % (rows[-1].get("attempt"), subject)
+    return None, "no attempt of %s is recorded" % subject
+
+
+def cross_skip(fields, o):
+    """Why a `cross` judgement does not exist at all, or None -- decided before any engine is looked at, so an
+    unreachable Codex never turns a judgement that should not run into a Claude dispatch."""
+    action = fields.get("action") or "A08"
+    if action == "A24" and not o.get("challenge"):
+        return "A24 is off unless the run passes --challenge"
+    if action == "A22" and fields.get("irreversible") != "yes":
+        return "the independent critic runs only for a ruling that is hard to reverse (`irreversible: yes`)"
+    if fields.get("variant") == "second-eye":
+        author, source = author_engine(o["base"], fields.get("_id"), fields)
+        if author != "claude":
+            return "second eye only on a Claude-written diff (author: %s, %s)" % (author, source)
+        if fields.get("touches") not in TOUCHES:
+            return "second eye only when the task touches a contract, schema or migration"
+    return None
+
+
+def cross_engine(fields, o):
+    """(engine, reason) for a `cross` task (G15, ĐP §5): the judging engine is the one that did not author
+    what is judged. Only in mode `auto` or `codex` -- mode claude has returned before this. Engine `skip`
+    means the judgement does not run at all: the second eye without its trigger, A24 without `--challenge`."""
+    skip = cross_skip(fields, o)
+    if skip:
+        return "skip", skip
+    author, source = author_engine(o["base"], fields.get("_id"), fields)
+    if fields.get("variant") == "second-eye":
+        return "codex", "second eye: Claude wrote the diff (%s), the task touches a %s" % (source, fields["touches"])
+    if author is None:
+        return "claude", "cross: the author is unknown (%s) -- claude, which never judges blind to it" % source
+    if author == "claude":
+        return "codex", "cross: Claude wrote it (%s) -- Codex judges" % source
+    return "claude", "cross: Codex wrote it (%s) -- Claude judges" % source
+
+
+def decide(tid, fields, o):
+    """One routing decision before the probe step, in ĐP §10's order. `o` holds the group's snapshot."""
+    action = fields.get("action") or "A08"
+    fields = dict(fields, _id=tid)
+    out = {"task": tid, "action": action, "group": o["group"]}
+    bad = problems_of(fields)
+    if bad:
+        return dict(out, klass=None, engine="invalid", reason="; ".join(bad))
+    klass = klass_of(fields)
+    out["class"] = klass
+    # 0. the wind-down gate stands before any new dispatch -- before the ceiling and every binding
+    if o["cs"] == "out":
+        return dict(out, engine="wind-down", reason="Claude out (%s): wind down before any new dispatch" % o["cnote"])
+    if klass in ("script", "session"):
+        return dict(out, engine=klass, reason="%s: no engine dispatch" % klass)
+    if klass == "cross" or action in ("A22", "A24"):    # the critic and the challenge exist only on their trigger
+        skip = cross_skip(dict(fields), o)
+        if skip:
+            return dict(out, engine="skip", reason=skip)
+    if fields.get("mode") == "inline" or fields.get("executor") == "trivial":
+        return dict(out, engine="inline", reason="the lead works it inline: no dispatch")
+    atts = fields.get("attempts") or []
+    here = [a for a in atts if str(a.get("profile")) == str(o["profile"])]
+    cell = current_cell(fields, o["profile"])
+    if cell is None:
+        return dict(out, engine="stop", reason="two failures on `senior` in profile %s -- the ceiling; never a cell of another profile (R10)" % o["profile"])
+    out["cell"] = cell
+    agent, source = fields.get("agent") or "general-purpose", fields.get("agent_source") or "default"
+    strength = fields.get("agent_strength") or ("strong" if source in ("auto", "lead") else None)
+    claude = dict(agent=agent, agent_source=source)
+    last = here[-1] if here else None
+    # 1. mode claude, a task the lead holds on claude, Codex not callable or out
+    if o["mode"] == "claude":
+        return dict(out, engine="claude", reason="mode claude", locked=True, **claude)
+    if fields.get("engine") == "claude":
+        return dict(out, engine="claude", reason="the lead holds this task on claude", locked=True, **claude)
+    if o["xs"] == "out":
+        why = o["xnote"]
+        if last and last.get("engine") == "codex":
+            return dict(out, engine="claude", reason="%s -- fallback_from codex" % why, fallback_from="codex",
+                        locked=True, **binding_claude(last, claude))
+        return dict(out, engine="claude", reason=why, locked=True, **claude)
+    # 2. pin, then cross -- both before any binding
+    if klass == "pin":
+        return dict(out, engine="claude", reason="pin", locked=True, **claude)
+    if klass == "cross":
+        engine, why = cross_engine(fields, o)
+        out["cell"] = "senior"
+        return dict(out, engine=engine, reason=why, **(claude if engine == "claude" else {}))
+    if action == "A03" and fields.get("needs") != "files":
+        return dict(out, engine="claude", reason="A03 spills only a survey that reads files alone (`needs: files`)", **claude)
+    # senior is claude whatever the task is paired with (D58), so it stands before the A09 pairing
+    if cell == "senior":
+        return dict(out, engine="claude", reason="cell senior runs on claude", locked=True, **claude)
+    mate_now = (o.get("tasks") or {}).get(fields.get("pairs_with") or "") or {}
+    own_lock = fields.get("agent_source") == "map" or (fields.get("agent_strength") == "strong"
+                                                          and fields.get("agent_source") not in (None, "default"))
+    if action == "A09" and fields.get("pairs_with") and not own_lock \
+            and (mate_now.get("action") or "A08") == "A08":
+        paired = o["routes"].get((o["group"], fields["pairs_with"]))
+        if paired and paired.get("action") == "A08" and paired.get("engine") in ("claude", "codex"):
+            return dict(out, engine=paired["engine"], reason="A09 goes with the A08 of %s" % fields["pairs_with"],
+                        **(claude if paired["engine"] == "claude" else {"role_file": paired.get("role_file")}))
+    # 2s. a task with an attempt on this profile keeps its binding
+    if last:
+        prev_engine = last.get("engine") or "claude"
+        raised = last.get("cell") and last.get("cell") != cell
+        if not raised:
+            if prev_engine == "codex":
+                return dict(out, engine="codex", reason="retry keeps the engine of attempt %s" % last.get("n"),
+                            role_file=last.get("role_file") or fields.get("role_file"), sticky=True)
+            return dict(out, engine="claude", reason="retry keeps the engine of attempt %s" % last.get("n"),
+                        sticky=True, **binding_claude(last, claude))
+        began = atts[0]
+        began_claude_agent = (began.get("engine") or "claude") == "claude" and (
+            source == "map" or (strength == "strong" and agent != "general-purpose"))
+        if began_claude_agent:
+            return dict(out, engine="claude", reason="raise keeps claude: the task began with the project's agent",
+                        **binding_claude(last, claude))
+        state = o["xs"] if prev_engine == "codex" else o["cs"]
+        if state not in ("tight", "out"):
+            if prev_engine == "codex":
+                return dict(out, engine="codex", reason="raise keeps codex (Codex %s)" % state,
+                            role_file=last.get("role_file") or fields.get("role_file"))
+            return dict(out, engine="claude", reason="raise keeps claude (Claude %s)" % state,
+                        **binding_claude(last, claude))
+        # the engine just went tight: decided like a new task below, but never as a probe
+    tried = bool(atts)
+    # 2a. map, 2b. strong match
+    if source == "map":
+        return dict(out, engine="claude", reason="agent from the map file", locked=True, **claude)
+    if strength == "strong" and source != "default" and agent != "general-purpose":
+        if klass == "share" and not tried and o["cs"] == "tight":
+            role_file = role_file_of(fields, o["repo"])
+            if role_file is None:
+                return dict(out, engine="claude", reason="strong agent, Claude tight, but its file is not known -- claude",
+                            locked=True, **claude)
+            bypass = dict(role_file=role_file, agent_bypassed=agent)
+            if o["xs"] == "ok":
+                return dict(out, engine="codex", reason="strong agent, Claude tight, Codex ok -- its file goes as the role file", **bypass)
+            if o["xs"] == "unknown":
+                return dict(out, engine="probe-candidate", reason="strong agent, Claude tight, Codex unknown",
+                            bypass=bypass, **claude)
+        return dict(out, engine="claude", reason="strong match: %s" % agent, locked=True, **claude)
+    # 4a. Codex unknown: one probe at most, never a task already tried
+    if o["xs"] == "unknown":
+        if tried:
+            return dict(out, engine="claude", reason="Codex unknown; a task already tried is never the probe", **claude)
+        return dict(out, engine="probe-candidate", reason=o["xnote"], **claude)
+    # 8. spill, 9. share
+    if klass == "spill":
+        if o["xs"] == "ok" and (o["mode"] == "codex" or o["cs"] == "tight"):
+            return dict(out, engine="codex", reason="spill: Codex ok and %s" % ("mode codex" if o["mode"] == "codex" else "Claude tight"))
+        return dict(out, engine="claude", reason="spill stays home: Claude %s, Codex %s" % (o["cs"], o["xs"]), **claude)
+    engine, why = share_engine(o["mode"], o["cs"], o["xs"], o["cpct"], o["xpct"], o["margin"], o["prev"])
+    return dict(out, engine=engine, reason=why, **(claude if engine == "claude" else {}))
+
+
+def binding_claude(last, claude):
+    """The Claude agent a retry keeps: the one its last attempt ran with, when recorded."""
+    if last and last.get("agent"):
+        return dict(agent=last["agent"], agent_source=last.get("agent_source") or "binding")
+    return claude
+
+
+def pick_probe(rows, tasks):
+    """The one probe of a group whose Codex reading is unknown (ĐP §6.1): share first, lowest tier, file order;
+    else the first spill."""
+    cands = [r for r in rows if r.get("engine") == "probe-candidate"]
+    share = [r for r in cands if r["class"] == "share"]
+    if share:
+        return min(share, key=lambda r: (tasks[r["task"]].get("tier") or "R9", rows.index(r)))
+    return cands[0] if cands else None
+
+
+def finish(row, o):
+    """Add model, effort, transport, role, last-message file and argv to a decided row."""
+    import models
+    eng = row.get("engine")
+    if eng not in ("claude", "codex"):
+        return row
+    try:
+        r = o["ctx"].resolve(row["cell"], eng)
+    except KeyError:
+        r = o["ctx"].resolve(row["cell"], "claude")
+        row.update(engine="claude", reason=row["reason"] + "; cell has no codex pair")
+        eng = "claude"
+    row.update(model=r["model"], effort=r["effort"], profile=r["profile"], cell=r["cell"],
+               attempt=o["attempt"](row["task"]))
+    row["read_only"] = row["action"] in READ_ONLY
+    if eng == "claude":
+        row["transport"] = "agent"
+        return row
+    row.pop("agent", None)
+    row.pop("agent_source", None)
+    role = ACTION_ROLE.get(row["action"], "worker")
+    read_only = row["read_only"]
+    stem = os.path.join(o["base"], "codex-%s-a%s" % (row["task"], row["attempt"]))
+    row.update(role=role, key="%s-a%s" % (row["task"], row["attempt"]), last=stem + ".last", stream=stem + ".jsonl")
+    row.update(transport="x", run="foreground" if read_only else "background",
+               sandbox="read-only" if read_only else "workspace-write",
+               argv=models.codex_argv(r["model"], r["effort"], o["ctx"].repo, row["last"],
+                                      "read-only" if read_only else "workspace-write"))
+    return row
+
+
+def sequence(rows, files_by_task):
+    """Every task that writes, on either engine: parallel only when both sides' files are known and disjoint;
+    a task with unknown files waits for every writer before it, and every later writer waits for it."""
+    writers = [r for r in rows if r.get("engine") in ("claude", "codex") and not r.get("read_only")]
+    for i, r in enumerate(writers):
+        mine = set(files_by_task.get(r["task"]) or [])
+        before = []
+        for w in writers[:i]:
+            theirs = set(files_by_task.get(w["task"]) or [])
+            if not mine or not theirs or mine & theirs:
+                before.append(w["task"])
+        r["after"] = before
+        r["parallel"] = not before and len(writers) > 1
+
+
+ORCA_BATCH = 4
+
+
+def orca_transport(rows, o):
+    """Transport `o` (G14) -- only when the run asked for it (`--transport o`): writing Codex tasks of the
+    group that may run in parallel (files known and disjoint), at least two of them, and Orca reachable.
+    At most ORCA_BATCH start in one turn (`wave`); a later wave starts after the earlier one reported.
+    Outside Orca they stay on `x`, saying why. Read-only work never goes to `o` (ĐP §8.1, F6)."""
+    if o["transport"] != "o":
+        return
+    cands = [r for r in rows if r.get("engine") == "codex" and not r.get("read_only") and r.get("parallel")]
+    if len(cands) < 2:
+        for r in cands:
+            r["transport_note"] = "o asked for, but fewer than two parallel writers -- x"
+        return
+    if not o["orca"]:
+        for r in cands:
+            r["transport_note"] = "o asked for, but Orca is not reachable from this session -- x"
+        return
+    for i, r in enumerate(cands):
+        brief = r["last"][:-len(".last")] + ".brief.md"
+        argv = [os.environ.get("ORCA_CLI_COMMAND") or "orca", "orchestration", "worker-start", "--environment", "local",
+                "--agent", "codex", "--spec-file", brief, "--worktree", "current", "--model", r["model"],
+                "--effort", r["effort"], "--task-title", "%s %s" % (r["key"], r["action"]), "--json", "--full"]
+        if o.get("keep_open"):
+            argv.append("--keep-open")
+        r.update(transport="o", brief_file=brief, orca_argv=argv, wave=i // ORCA_BATCH + 1,
+                 receipt=r["last"][:-len(".last")] + ".receipt.json")
+
+
+def finite(name, lo, hi):
+    def parse(v):
+        try:
+            x = float(v)
+        except ValueError:
+            raise argparse.ArgumentTypeError("%s must be a number" % name)
+        if not (x == x) or x in (float("inf"), float("-inf")) or not lo <= x <= hi:
+            raise argparse.ArgumentTypeError("%s must be between %s and %s" % (name, lo, hi))
+        return x
+    return parse
+
+
+def orca_reachable():
+    """True when the Orca runtime answers: `<orca> status --json` exits 0 with `ok` and a running app.
+    A binary on PATH is not enough -- inside the Bash sandbox the runtime refuses the connection."""
+    cli = os.environ.get("ORCA_CLI_COMMAND") or "orca"
+    if not shutil.which(cli):
+        return False
+    try:
+        p = subprocess.run([cli, "status", "--json"], capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
+        d = json.loads(p.stdout or "null")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    if not isinstance(d, dict) or not isinstance(d.get("result"), dict):
+        return False
+    app = d["result"].get("app")
+    return p.returncode == 0 and bool(d.get("ok")) and isinstance(app, dict) and app.get("running") is True
+
+
+def cmd_plan(a):
+    import codex_quota
+    import models
+    tasks, order = read_execution(a.base, a.tasks)
+    group = [t for t in order if tasks[t].get("parallel_group") == a.group]
+    if not group:
+        print("NO-TASKS  no task of group %s in %s" % (a.group, a.tasks or os.path.join(a.base, "execution.yml")))
+        return 2
+    ctx = models.Context(a.repo, a.profile, a.data, engine=a.engine)
+    if a.readings:
+        # A readings file that is empty, unreadable or of the wrong shape is no reading at all: SKIP on both
+        # sides -- Claude's is read as ok, Codex's as unknown (RB19) -- never a traceback.
+        try:
+            snap = json.loads(io.open(a.readings, encoding="utf-8").read() or "null")
+        except (OSError, ValueError):
+            snap = None
+        why = "the readings file %s holds no usable reading" % a.readings
+        snap = snap if isinstance(snap, dict) else {}
+        c = snap.get("claude") if isinstance(snap.get("claude"), dict) else {"state": "SKIP", "reason": why}
+        q = snap.get("codex") if isinstance(snap.get("codex"), dict) else {"state": "SKIP", "reason": why}
+    else:
+        c, q = claude_reading(), codex_quota.read()
+    ok, why_callable = codex_callable(a.codex_callable, ctx.repo, a.base)
+    cs, cnote = quota_state(c, "claude", a.tight, a.wind_down)
+    xs, xnote = quota_state(q, "codex", a.tight, a.wind_down, ok)
+    if not ok:
+        xnote = "Codex not callable: %s" % why_callable
+    refused = quota_fallback_since(a.base, q) if xs != "out" else None
+    if refused is not None:
+        xs, xnote = "out", "a Codex call was refused for quota in this run and no newer reading answers it"
+    routes = latest_routes(a.base)
+    probe_rows = [r for r in read_jsonl(os.path.join(a.base, "route.jsonl"))
+                  if r.get("kind") == "route" and r.get("group") == a.group and r.get("probe")]
+    # The group's probe is spent once planned. A probe task with a recorded attempt is routed like any task
+    # (its retry keeps Codex); one with none never ran -- it is the probe again and the rest still wait.
+    unrun = [r["task"] for r in probe_rows if r.get("task") in tasks and not tasks[r["task"]].get("attempts")]
+    # A task whose last attempt on this profile passed is finished: nothing to dispatch again.
+    probed = {t for t in group if any(str(x.get("profile")) == str(ctx.profile) for x in tasks[t].get("attempts") or [])
+              and [x for x in tasks[t]["attempts"] if str(x.get("profile")) == str(ctx.profile)][-1].get("verdict") == "pass"}
+    after_probe = a.after_probe or bool(probe_rows)
+    o = {"group": a.group, "mode": ctx.engine, "cs": cs, "xs": xs, "cnote": cnote, "xnote": xnote,
+         "cpct": pct_of(c), "xpct": pct_of(q), "profile": ctx.profile, "repo": ctx.repo, "routes": routes,
+         "margin": a.margin, "prev": previous_group_engine(a.base, a.group), "ctx": ctx, "base": os.path.abspath(a.base),
+         "transport": a.transport or "x", "orca": orca_reachable() if a.transport == "o" else False,
+         "keep_open": a.keep_open, "challenge": a.challenge, "tasks": tasks,
+         "attempt": lambda t: len(tasks[t].get("attempts") or []) + 1}
+    pending = [t for t in group if t not in probed]
+    rows = [decide(t, tasks[t], o) for t in pending]
+    probe = None if after_probe else pick_probe(rows, tasks)
+    if unrun:
+        again = next((r for r in rows if r["task"] == unrun[-1]), None)
+        if again is not None and again.get("engine") == "probe-candidate":
+            again.update(engine="probe-candidate")
+            probe = again
+    for r in rows:
+        if r.get("engine") == "probe-candidate":
+            bypass = r.pop("bypass", None)
+            if probe is not None and r is probe:
+                r.update(engine="codex", reason="probe: Codex unknown -- this task runs alone first", probe=True)
+                r.pop("agent", None)
+                r.pop("agent_source", None)
+                if bypass:
+                    r.update(bypass)
+            else:
+                r.update(engine="claude", reason="Codex still unknown%s -- claude" % (
+                    " after the probe" if after_probe else ", no probe candidate"))
+    if probe is not None:
+        for r in rows:
+            if r is not probe and r.get("engine") in ("claude", "codex"):
+                r.update(hold=True, held_engine=r["engine"], engine="hold",
+                         reason="waiting for the probe of %s; plan this group again once it has run" % probe["task"])
+    by_task = {r["task"]: r for r in rows}
+    for r in rows:
+        mate = by_task.get(tasks[r["task"]].get("pairs_with") or "")
+        # Only an A09 decided freely follows its A08: mode claude, a lead hold, Codex out, a pin, the senior
+        # cell, the map file and a strong agent match are locks the pairing never overrides.
+        # An A08 that is this plan's probe goes alone: its A09 waits on hold like the rest of the group.
+        if r.get("action") == "A09" and mate is not None and mate.get("action") == "A08" and not r.get("locked") \
+                and not mate.get("probe") and not r.get("probe") \
+                and mate.get("engine") in ("claude", "codex", "hold") and r.get("engine") in ("claude", "codex", "hold"):
+            r.update(engine=mate["engine"], reason="A09 goes with the A08 of %s, decided in this plan" % mate["task"])
+            for k in ("agent", "agent_source", "role_file", "held_engine", "hold"):
+                if k in mate:
+                    r[k] = mate[k]
+                else:
+                    r.pop(k, None)
+    for r in rows:
+        r.pop("locked", None)
+    root = os.path.realpath(ctx.repo)
+    files_by_task = {t: sorted({repo_rel(p, root) for p in task_files(a.base, tasks[t])}) for t in pending}
+    for r in rows:
+        finish(r, o)
+        r.update(mode=ctx.engine, mode_source=ctx.engine_source, claude_state=cs, codex_state=xs,
+                 claude_pct=o["cpct"], codex_pct=o["xpct"], notes=[n for n in (cnote, xnote) if n])
+    sequence(rows, files_by_task)
+    orca_transport(rows, o)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    path = os.path.join(a.base, "route.jsonl")
+    try:
+        with io.open(path, "a", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(dict(r, kind="route", at=stamp), sort_keys=True) + "\n")
+    except OSError as exc:
+        print("NOT-RECORDED  %s: %s" % (path, exc), file=sys.stderr)
+    for t in sorted(probed):
+        print(json.dumps({"task": t, "group": a.group, "engine": "done", "reason": "its last attempt on this "
+                          "profile passed -- nothing to dispatch"}, sort_keys=True))
+    for r in rows:
+        print(json.dumps(r, sort_keys=True))
+    return 0
+
+
+def cmd_fallback(a):
+    try:
+        stderr = io.open(a.stderr_file, encoding="utf-8", errors="replace").read() if a.stderr_file else ""
+    except OSError:
+        stderr = ""                         # unreadable stderr is missing evidence; exit and reply still decide
+    reply = None
+    if a.reply_file and os.path.isfile(a.reply_file):
+        reply = io.open(a.reply_file, encoding="utf-8", errors="replace").read()
+    role = a.role
+    read_only = a.read_only or role in ("reviewer", "critic", "resolver")
+    verdict = None
+    if reply is not None and role and check(role, reply):
+        first = next((l.strip() for l in reply.splitlines() if l.strip()), "")
+        paused_id = re.match(r"\APAUSED:\s+(\S+)", first)
+        if paused_id and paused_id.group(1) != a.task:
+            verdict = {"engine": "claude", "fallback_from": "codex", "escalation": False,
+                       "reason": "PAUSED names task %s, not %s -- not this dispatch's reply" % (paused_id.group(1), a.task)}
+        elif paused_id:
+            verdict = {"engine": "codex", "reason": "paused at a checkpoint -- resume, do not rerun", "paused": True}
+        elif a.exit == 0 and read_only:
+            verdict = {"engine": "codex", "reason": "a valid read-only verdict -- the result stands"}
+    elif a.exit == 0 and role and a.reply_file:
+        # Exit 0 with no reply, or one outside the contract, is not a result: one rerun on Claude.
+        verdict = {"engine": "claude", "fallback_from": "codex", "escalation": False,
+                   "reason": "no reply" if reply is None else "the reply does not follow the %s contract" % role}
+    if verdict is None:
+        verdict = fallback(a.exit, stderr, diff=not a.no_diff, editing=not read_only) or {
+            "engine": "codex", "reason": "the result stands"}
+    row = {"kind": "fallback", "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "epoch": time.time(), "task": a.task,
+           "group": a.group, "attempt": a.attempt, "key": a.key, "exit": a.exit, "role": role, "decision": verdict,
+           "counts_as_fail": False}
+    try:
+        with io.open(os.path.join(a.base, "route.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    print(json.dumps(verdict, sort_keys=True))
+    return 0
+
+
+def git(repo, *args):
+    try:
+        p = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return p.returncode, p.stdout.strip()
+
+
+def remote_sha(repo, remote, branch):
+    """The SHA the remote itself reports for refs/heads/<branch> (`git ls-remote`), or None when it cannot be asked."""
+    rc, out = git(repo, "ls-remote", remote, "refs/heads/%s" % branch)
+    if rc != 0:
+        return None
+    line = out.split("\n", 1)[0].split()
+    return line[0] if line else ""
+
+
+def cmd_vcs(a):
+    """Lead-side evidence for the guard: a Codex worker that committed or pushed broke the brief's rules.
+
+    `--snapshot` records the evidence before the dispatch; the check compares against it. Anything
+    that cannot be read is UNVERIFIED (exit 2), never UPHELD."""
+    rc, head = git(a.repo, "rev-parse", "HEAD")
+    if rc != 0:
+        print("UNVERIFIED  %s is not a git work tree, or HEAD cannot be read" % a.repo)
+        return 2
+    if a.snapshot:
+        snap = {"head": head, "at": time.time()}
+        if a.remote and a.branch:
+            sha = remote_sha(a.repo, a.remote, a.branch)
+            snap.update(remote=a.remote, branch=a.branch, remote_sha=sha)
+        print(json.dumps(snap, sort_keys=True))
+        return 0
+    if not a.since:
+        print("UNVERIFIED  no --since: take a --snapshot before the dispatch")
+        return 2
+    rc, _ = git(a.repo, "cat-file", "-e", "%s^{commit}" % a.since)
+    if rc != 0:
+        print("UNVERIFIED  --since %s is not a commit of this repository" % a.since[:12])
+        return 2
+    found, unverified = [], []
+    if head != a.since:
+        rc2, log = git(a.repo, "log", "--format=%H %ct %an", "%s..HEAD" % a.since)
+        commits = [l.split(" ", 2) for l in log.splitlines() if l.strip()] if rc2 == 0 else []
+        ignored = set(a.ignore or [])
+        commits = [c for c in commits if not any(c[0].startswith(i) for i in ignored)]
+        # The commits after the snapshot are the evidence; a commit time has one-second resolution, so the
+        # start is floored before comparing.
+        late = [c for c in commits if a.started is None or (len(c) > 1 and c[1].isdigit()
+                                                             and int(c[1]) >= int(a.started))]
+        if late:
+            found.append("HEAD moved from %s to %s: %d commit(s) made during the dispatch -- a worker committed"
+                         % (a.since[:12], head[:12], len(late)))
+        else:
+            unverified.append("HEAD moved from %s to %s, by commits older than the dispatch -- not the worker's"
+                              % (a.since[:12], head[:12]))
+    if a.remote or a.remote_sha:
+        if not (a.remote and a.branch and a.remote_sha is not None):
+            unverified.append("the push check needs --remote, --branch and the --remote-sha of the snapshot")
+        else:
+            now = remote_sha(a.repo, a.remote, a.branch)
+            if now is None:
+                unverified.append("`git ls-remote %s` failed -- the push cannot be checked" % a.remote)
+            elif now != a.remote_sha:
+                found.append("%s/%s moved from %s to %s on the remote -- a push" % (
+                    a.remote, a.branch, (a.remote_sha or "(none)")[:12], (now or "(none)")[:12]))
+    if found:
+        for f in found:
+            print("VIOLATION  %s" % f)
+        return 1
+    if unverified:
+        for u in unverified:
+            print("UNVERIFIED  %s" % u)
+        return 2
+    print("UPHELD  no commit since %s%s" % (a.since[:12], " and no push to %s/%s" % (a.remote, a.branch)
+                                            if a.remote else " (push not checked: no --remote)"))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="route.py", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    o = sub.add_parser("one", help="compose one Codex brief and print the codex exec command")
+    o.add_argument("--role", required=True, choices=sorted(ROLES))
+    o.add_argument("--brief", required=True, help="the lead's brief, used unchanged under the header")
+    o.add_argument("--task", required=True)
+    o.add_argument("--cell", default=None, help="default: the role's cell")
+    o.add_argument("--attempt", default="1")
+    o.add_argument("--profile", type=int, choices=(1, 2), default=None)
+    o.add_argument("--repo", default=None)
+    o.add_argument("--data", default=None)
+    o.add_argument("--base", default=None, help="the chain directory, written into the checkpoint rules")
+    o.add_argument("--role-file", default=None, help="the repository's own role file, named in the header")
+    o.add_argument("--out", default=None, help="write the brief here instead of printing it")
+    o.add_argument("--last", default=None, help="the file codex writes its last message to (-o)")
+    o.add_argument("--skills-dir", default=None,
+                   help="where the L2 copies live (default ~/.agents/skills); a current copy is named, not embedded")
+    o.add_argument("--decision", action="store_true",
+                   help="take cell, profile, attempt, role file and -o file from the task's last plan row (needs --base)")
+    c = sub.add_parser("check", help="check a reply on stdin against the role's format")
+    c.add_argument("--role", required=True, choices=sorted(ROLES))
+    s = sub.add_parser("show", help="both quota readings, the engine mode in force and their sources")
+    s.add_argument("--base", default=None)
+    s.add_argument("--repo", default=None)
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--data", default=None)
+    s.add_argument("--engine", default=None)
+    p = sub.add_parser("plan", help="route one parallel_group: one JSON line per task")
+    p.add_argument("--base", required=True)
+    p.add_argument("--group", required=True)
+    p.add_argument("--engine", default=None, choices=("claude", "codex", "auto"))
+    p.add_argument("--profile", type=int, choices=(1, 2), default=None)
+    p.add_argument("--tight", type=finite("--tight", 0, 100), default=70.0, help="percent at which a side is tight (default 70)")
+    p.add_argument("--margin", type=finite("--margin", 0, 100), default=10.0, help="points two ok sides must differ by to switch (default 10)")
+    p.add_argument("--wind-down", type=finite("--wind-down", 0, 100), default=96.0,
+                   help="Claude percent that is `out` -- pass the run's --wind-down (default 96)")
+    p.add_argument("--tasks", default=None, help="a task file in execution.yml's shape, for a dispatch outside step 05")
+    p.add_argument("--transport", default=None, choices=("x", "o"),
+                   help="`o` lets parallel writing Codex tasks go to Orca workers; off unless given (G14)")
+    p.add_argument("--keep-open", action="store_true", help="with --transport o: keep each worker's chat open")
+    p.add_argument("--challenge", action="store_true", help="turn A24 on: Codex challenges a spec, plan or fix.md (off by default)")
+    p.add_argument("--after-probe", action="store_true", help="the second plan of a group after its probe ran")
+    p.add_argument("--readings", default=None, help="a JSON file {claude: {...}, codex: {...}} instead of reading now")
+    p.add_argument("--codex-callable", default="auto", choices=("auto", "yes", "no"))
+    p.add_argument("--repo", default=None)
+    p.add_argument("--data", default=None)
+    fb = sub.add_parser("fallback", help="after one Codex call: does the result stand, or rerun on claude")
+    fb.add_argument("--base", required=True)
+    fb.add_argument("--task", required=True)
+    fb.add_argument("--exit", type=int, required=True)
+    fb.add_argument("--stderr-file", default=None)
+    fb.add_argument("--no-diff", action="store_true", help="the call produced no diff")
+    fb.add_argument("--read-only", action="store_true", help="a read-only role: no diff is expected")
+    fb.add_argument("--role", default=None, choices=sorted(ROLES), help="the role contract the call ran under")
+    fb.add_argument("--reply-file", default=None, help="the call's last message (-o file), checked against the role")
+    fb.add_argument("--group", default=None)
+    fb.add_argument("--attempt", default=None)
+    fb.add_argument("--key", default=None, help="the dispatch key the call was registered under")
+    v = sub.add_parser("vcs", help="did a worker commit or push since <sha>")
+    v.add_argument("--repo", required=True)
+    v.add_argument("--snapshot", action="store_true", help="print the evidence to compare against later (JSON)")
+    v.add_argument("--since", default=None, help="HEAD of the snapshot")
+    v.add_argument("--started", type=float, default=None, help="epoch seconds the dispatch started (the snapshot's `at`)")
+    v.add_argument("--remote", default=None, help="the remote to ask with git ls-remote, e.g. origin")
+    v.add_argument("--branch", default=None)
+    v.add_argument("--remote-sha", default=None, help="the remote SHA of the snapshot")
+    v.add_argument("--ignore", action="append", default=[], help="a SHA the lead committed itself (repeat), e.g. --full's commit of another task")
+    a = ap.parse_args(argv)
+    if a.cmd == "one":
+        return cmd_one(a)
+    if a.cmd == "check":
+        return cmd_check(a)
+    if a.cmd == "show":
+        return cmd_show(a)
+    if a.cmd == "plan":
+        return cmd_plan(a)
+    if a.cmd == "fallback":
+        return cmd_fallback(a)
+    if a.cmd == "vcs":
+        return cmd_vcs(a)
+    ap.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,13 @@
+{
+  "name": "ktkit",
+  "owner": {
+    "name": "kanechan25"
+  },
+  "plugins": [
+    {
+      "name": "ktkit",
+      "source": "./",
+      "description": "ktkit's six role contracts as Codex skills: worker, bulk-edit, reviewer, critic, resolver, translate."
+    }
+  ]
+}

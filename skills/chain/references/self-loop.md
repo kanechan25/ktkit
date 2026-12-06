@@ -33,6 +33,16 @@ OUTPUT: A's gate block replaced · resolved.md longer · steps/02-clarify.md
 4. round = 1
    while queue and round <= N:
        take at most 5 questions                                 [ladder budget]
+       pick its key <k>; agents.py resolve --slot <slot> --base <chain-dir> --record --key <k>
+       register it: dispatch_log.py --base <chain-dir> --key <k> --agent <name> --agent-type <the agent>
+           --wave 02-clarify --cell junior.find --task <the question's id> --attempt 1 --slot <slot>
+           --data <plugin data> [--profile <the run's>] --repo <root> --payload-file <p>; the printed
+           `ktkit-cell:` line opens the prompt and the call carries what its `pass:` line says
+       engine mode not claude: write the round's questions as A02 tasks (`cell: junior.find`,
+           `parallel_group: q<round>`) in <chain-dir>/route-02-r<round>.yml and follow the lead's
+           procedure (references/models.md, "Routing") with `--tasks` that file -- a `wind-down`
+           line stops the round; a `codex` line replaces the Agent call below for that question,
+           its reply checked the same way; a resolver a phase skill calls is never routed
        dispatch Agent(subagent_type: "ktkit:escalation-resolver")
            -- or the agent `agents.py resolve --slot resolver-business` names,
               for a question about what the system SHOULD do  [references/agents.md]
