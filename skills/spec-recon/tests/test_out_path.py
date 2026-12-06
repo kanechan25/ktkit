@@ -55,7 +55,7 @@ def run(*args):
 
 def test_no_out_asks_instead_of_choosing():
     rc, out = run("--inputs", ".claude/claude/docs/batch-01/")
-    check("O1 a run with no --out exits 3 (ask, do not proceed)", rc == 3, out[:200])
+    check("O1 a run with no --out exits 3 (print the suggestion first)", rc == 3, out[:200])
     check("O1 it says the path is unset", "OUT-UNSET" in out, out[:120])
     check("O1 it prints a machine-readable suggestion",
           "SUGGEST=" in out, out[-200:])
@@ -132,18 +132,18 @@ def test_a_good_path_is_accepted_and_its_folder_derived():
 def test_the_skill_still_says_to_ask():
     body = read(SKILL)
     check("O8 the Arguments row no longer declares a silent default",
-          "| `--out <path>` | **asked, never assumed** |" in body,
+          "| `--out <path>` | **derived and printed, never silent** |" in body,
           [l for l in body.split("\n") if "`--out <path>`" in l][:1])
     check("O8 the old default string is gone from the flag table",
           "| `spec-recon.md` |" not in body)
     check("O8 step 0 runs the resolver",
           "resolve_out.py" in body)
-    check("O8 exit 3 is documented as a stop",
-          re.search(r"`3`.*STOP", body) is not None)
+    check("O8 exit 3 prints the suggestion before using it",
+          re.search(r"`3`.*Print its output verbatim, then use `SUGGEST=`", body) is not None)
     check("O8 preflight now asks for the artifacts group",
           "runtime,write,read,vcs,forge,artifacts" in body)
-    check("O8 a stop rule forbids measuring before the path is confirmed",
-          "before the output path is confirmed" in body)
+    check("O8 a stop rule forbids measuring before the path is printed",
+          "before the output path is settled and printed" in body)
 
 
 def test_the_handoff_passes_the_confirmed_path_through():

@@ -23,7 +23,7 @@ Twenty-one skills, called with the plugin's namespace — `/ktkit:rca`, `/ktkit:
 | **Survive** | [`ccompact`](#supporting-skills) | checkpoint in-flight state before `/compact` eats it |
 | | [`ccontinue`](#supporting-skills) | resume from that checkpoint, with the file outranking the summary |
 | **Decide** | [`escalation-ladder`](#supporting-skills) | resolve an unknown from the repository before asking a human |
-| | [`confirm-with-me`](#supporting-skills) | gate one irreversible step on an explicit yes |
+| | [`self-decide`](#supporting-skills) | rule on a decision instead of asking you to confirm it |
 | **Verify** | [`probe`](#probe) | a live check in an isolated Chrome, evidence per step, then cleanup |
 | **Translate** | [`translate-file`](#supporting-skills) | a file into Vietnamese, without touching one identifier |
 | **Help** | [`help`](#getting-help) | the index, and one page per skill |
@@ -259,7 +259,7 @@ The filename carries through the whole run: a requirement at `prompts/<group>/<n
 
 **Where it stops.** A bare `/ktkit:chain <file>` runs analysis, spec and plan, then stops — `--to` already defaults to `C` and `--execute` already defaults to off, so neither needs typing. `--to B` and `--to A` stop earlier; `--execute` is the only thing that writes code, and `--full` the only thing that commits it: one commit per task, its body built from the spec, the brief and the deviation record, then a PR through `/ktkit:create-pr`. `--full` checks at step 00 that you are on a feature branch with a clean tree, and stops otherwise — it never creates a branch.
 
-**Answering a gate.** By default there is nothing to answer: without `--confirm` every gate applies its defaults, writes them under *Auto-accepted gates* in `manifest.md`, closes its ledger rows as `auto-accepted: no --confirm`, and the run carries on. Pass `--confirm` to have each gate stop through `/ktkit:confirm-with-me` instead. Hard stops — preflight, the `--full` branch gate, a deviation lint failure — stop either way. With `--confirm`, the gate is answer-by-exception: every row already has its default applied, so saying nothing accepts them and the run continues. Answer by row number — `1: allow reads, no writes` — when you disagree. A reply that addresses no row ("ok, go on") is not an answer, and the gate is re-posted.
+**Answering a gate.** There is nothing to answer. Every gate is settled through `/ktkit:self-decide` — the row's default is the proposal it attacks against the strongest alternative, with evidence and a falsifier — written under *Auto-accepted gates* in `manifest.md`, its ledger rows closed as `auto-accepted: self-decided — <reason>`, and the run carries on. The `--confirm` flag was removed in 7.0.0. Hard stops — preflight, the `--full` branch gate, a deviation lint failure — still stop; they report what is missing rather than ask for approval. To overturn a ruling, say so and rerun with `--resume`.
 
 **When it says `BELOW-FLOOR`.** The chain has decided it did not try hard enough and is refusing to open a gate. That is the mechanism working, not a failure. `--rounds 3` gives it another pass; `TOO-MANY-OPEN` alongside it almost always means the requirement is missing a section, and the fix is to write that section rather than to answer four questions.
 
@@ -867,7 +867,7 @@ The Chrome window belongs to this session's MCP server: when the session ends th
 /ktkit:probe cleanup /work/shop/.claude/claude/probe-live/20260312/probe-orders-1042/evidence/ledger.md
 ```
 
-**Evidence somewhere specific.** Answer the evidence question with a folder, or say it up front — the folder you name always wins over the default:
+**Evidence somewhere specific.** Name a folder in the session — before the probe or after it prints where evidence goes — and the folder you name always wins over the default:
 
 ```text
 Lưu evidence vào docs/issues/1042/evidence nhé.
@@ -917,24 +917,19 @@ evidence: /work/shop/.claude/claude/probe-live/20260312/probe-orders-1042/eviden
 | 2026-03-12T10:15:00 | chrome-context | probe-20260312101500-owner | - | new_page | STARTED |
 ```
 
-`STARTED` rows are what cleanup may stop. `PRE-EXISTING` rows are yours and are never touched. `KEPT` rows were left running by `--no-cleanup` (or by answering `giữ lại`); a later run treats them like `PRE-EXISTING` until you run `cleanup`. `CLEANED` rows were stopped and then measured gone.
+`STARTED` rows are what cleanup may stop. `PRE-EXISTING` rows are yours and are never touched. `KEPT` rows were left running by `--no-cleanup` (or because you asked to keep them); a later run treats them like `PRE-EXISTING` until you run `cleanup`. `CLEANED` rows were stopped and then measured gone.
 
 ### Cleanup
 
-By default the last thing a probe does is ask:
+By default the last thing a probe does is clean up exactly what its ledger says it started — no question — and print what it did:
 
 ```text
-Probe xong, evidence ở <path>. Tôi sẽ đóng context probe-…-owner, probe-…-clerk, kill 48211 (port 8080),
-stop container probe-db. Dọn hết chứ? (`giữ lại` để để nguyên và nhận lệnh dọn)
+Probe xong, evidence ở <path>. Đã đóng context probe-…-owner, probe-…-clerk, kill 48211 (port 8080), stop container probe-db.
 ```
 
-| You answer | It does |
-| ---------- | ------- |
-| `confirm`, `xong`, `dọn đi` | closes its pages, runs `stop_cmds` or sends `SIGTERM` to its PIDs, `docker stop`s its containers — then measures and prints what is gone and what is still running |
-| `giữ lại` | the `--no-cleanup` hand-over, for this run |
-| `ok rồi, cảm ơn`, anything else | nothing; asks again next turn |
+It closes its pages, runs `stop_cmds` or sends `SIGTERM` to its PIDs, `docker stop`s its containers — then measures and prints what is gone and what is still running. Say earlier in the session that you want things kept, or pass `--no-cleanup`, and you get the hand-over table instead.
 
-Containers are only ever stopped, by the exact name in the ledger — never `rm`, `down`, or anything that touches a volume. A probe that fails or is aborted half-way still goes through this gate.
+Containers are only ever stopped, by the exact name in the ledger — never `rm`, `down`, or anything that touches a volume. A probe that fails or is aborted half-way still cleans up the same way.
 
 ### When something goes wrong
 
@@ -966,11 +961,11 @@ Containers are only ever stopped, by the exact name in the ledger — never `rm`
 
 - **`ccompact` / `ccontinue`** — a long pipeline outlives its context window. `ccompact` writes the state that exists *only* in the conversation — decisions and the reasons for them, rejected options, half-finished work, traps already hit — to a durable file, then hard-stops and prints the exact `/compact` line to paste. `ccontinue` picks it up on the far side, compares the recorded branch and HEAD against reality, and reports every place the compaction summary and the file disagree. **The file always wins.** It never copies the spec into the checkpoint: intent is already on disk, and the whole point is to save what is not.
 - **`escalation-ladder`** — five tiers between "I do not know" and asking you. Search what is openable; challenge a disagreement once; look up an authoritative external fact; assume the better-evidenced reading **with a falsifier written down**; and only then ask, with a default already applied so that silence is a valid answer. A question that reaches you has failed four cheaper attempts first.
-- **`confirm-with-me`** — when the literal phrase `confirm with me` appears anywhere in the active context, this gate blocks that one step until you reply `confirm`, `abort` or `modify: <change>`. One marker, one gate: approval of a large task never implies approval of a step inside it. A description alone is a ranking hint, not an order, so the plugin ships a `SessionStart` hook that states the rule in every session where `ktkit` is installed. It writes nothing to your `CLAUDE.md` — uninstalling the plugin removes the rule, which a line appended to your own rule file would not. It costs about 190 tokens per session.
+- **`self-decide`** — fires whenever the work is about to ask you *"confirm?"*, *"should I proceed?"* or *"A or B?"*, and whenever an old spec or plan still carries the phrase `confirm with me`. Wanting to ask means a proposal already exists, so it attacks that proposal against its strongest alternative on evidence, rules, records the ruling with a falsifier, and carries on. Irreversible steps raise the bar — decisive evidence and the reversible variant first; without that, the one step is not run and is reported first. Nothing waits on you; the final report lists every ruling so you can overturn it.
 - **`pr-writeup`** — rewrites the title and description of a pull request that **already exists**, so it reads like an engineering write-up rather than a list of commits. It reads the full body of every commit on the PR and the changed-file stat, and ⛔ never the diff — not to verify, not to enrich, not for one hunk. Commits are grouped into work items, each written as Impact → Cause → Fix with a heading that states the symptom; the changed-file stat is used to warn when a generated file makes the diff look larger than the work. **The ceiling is the commit bodies**, by design: thin commits produce a thin body, marked `<!-- TBD -->` and said out loud, and no flag turns on a tier that reads code to compensate. It creates nothing, commits nothing, pushes nothing, comments nowhere and touches no issue — the single write it makes is the PR's title and body, behind a confirm gate, and `--out` removes even that. `/ktkit:create-pr` calls it, with `--apply`, when the PR it was asked for already exists. Its prose is English in every repository, because the forge is read in English.
 - **`create-pr`** — opens a pull request from the current branch (or `--from`) into `--to`, else `dev`, else `develop` — both present is asked, neither is a stop, and `main` is never picked by inference. The title and body come from the full bodies of the commits the PR carries, the issue it is for (`--issue`, linked as `Part of`, or `Closes` with `--closes`), related issues, free-form text and what the session already established. ⛔ It never reads the diff; what no source states is marked `<!-- TBD -->`. A release PR (`dev` → `main`) is summarised per bundled PR, with merges that only synced the target back in left out. English by default, Japanese with `--lang ja`, never Vietnamese. An unpushed source branch is pushed with a plain push; a diverged one stops the run. Every run ends by handing the PR to `resolve-conflict-pr`. `--mode full` is reserved and not built yet.
 - **`resolve-conflict-pr`** — merges the base branch of a conflicted pull request into its head and pushes the merge back, reading which branch goes into which from the PR itself. ⛔ It never touches the branch you have checked out: the work happens in a detached worktree under `$TMPDIR`, so it runs from any branch, with uncommitted work in place. Every hunk is classed — one-sided, additive, convergent, generated, or an intent conflict — and explained from the commits on both sides before it is edited. Before anything is committed, `line_survival.py` proves that every line either side added since the merge base is still there, and the repository's verify command (asked once, kept in `.claude/claude/resolve-conflict-pr/verify.cmd`) is green. It stops to ask only for an intent conflict; that answer is also the approval to push. It merges and never rebases, and a rejected push is answered by starting over from the fetch — never with `--force`.
-- **`translate-file`** — translates a file's prose into Vietnamese and leaves everything else untouched: identifiers, code, paths, commands, URLs, JSON keys, brand names. Japanese proper nouns that stay untranslated get an English gloss. It confirms the source file before starting, writes `<stem>_vi.<ext>` beside the original, and never edits the original. It is the one skill here that writes outside the artifact root, because output beside the source is the point.
+- **`translate-file`** — translates a file's prose into Vietnamese and leaves everything else untouched: identifiers, code, paths, commands, URLs, JSON keys, brand names. Japanese proper nouns that stay untranslated get an English gloss. It announces the source file before starting — no confirm gate — writes `<stem>_vi.<ext>` beside the original, and never edits the original. It is the one skill here that writes outside the artifact root, because output beside the source is the point.
 
 ### A note on language
 
@@ -1250,7 +1245,7 @@ Both now route an unknown by what being wrong would cost: what the repository ca
 
 **`escalation-resolver` now ships with the plugin.** Two skills dispatched it by bare name while it existed only as a user-level agent — on any other machine that dispatch found nothing. It is now `ktkit:escalation-resolver`, and its declared tool set was corrected from `Read, Grep, Glob, Bash` to `Read, Bash`: this harness silently drops `Grep` and `Glob` when `Bash` is granted, so the agent had been searching without them while its prompt still told it to grep.
 
-**The `confirm with me` marker is armed by a hook.** A `SessionStart` hook states the rule in every session that has this plugin, at about 190 tokens. It writes nothing to your `CLAUDE.md` — and if you added a line there yourself when the README suggested it, you can remove it; the hook covers it, and removing the plugin now removes the rule.
+**The `confirm with me` marker is armed by a hook.** *(Replaced in 7.0.0 by the self-decide protocol — see that entry.)* A `SessionStart` hook states the rule in every session that has this plugin, at about 190 tokens. It writes nothing to your `CLAUDE.md` — and if you added a line there yourself when the README suggested it, you can remove it; the hook covers it, and removing the plugin now removes the rule.
 
 **`--no-speckit` is documented as what it always was.** A missing `.specify/` stops the run; the flag selects the internalised path deliberately, including on machines where speckit is present. No behaviour changed here, only the wording — the old text read as though the fallback might happen on its own. *(The flag was removed in 4.7.0 — see that entry.)*
 

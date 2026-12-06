@@ -189,7 +189,7 @@ def main(argv=None):
     print("That folder will hold:")
     print(TREE)
     print("")
-    print("Confirm this path, or give another under %s/."
+    print("Using this path. Rerun with --out to choose another under %s/."
           % os.path.join(ARTIFACT_ROOT))
     print("SUGGEST=%s" % report)
     return 3

@@ -1,6 +1,6 @@
 ---
 name: ccontinue
-description: "Use AFTER running the built-in /compact to resume work from a checkpoint written by /ktkit:ccompact. Reads <base>.compact.md (schema + newest round), reconstructs the binding decisions, conventions, in-progress work and traps, compares the recorded git branch/HEAD against the current one, reports any conflict between the compaction summary and the file — the FILE always wins — then prints a self-audit and waits for the user to confirm before touching anything. Trigger on `/ktkit:ccontinue <compact-file>`, or when the user wants to resume a pipeline after compaction. Pair skill of /ktkit:ccompact."
+description: "Use AFTER running the built-in /compact to resume work from a checkpoint written by /ktkit:ccompact. Reads <base>.compact.md (schema + newest round), reconstructs the binding decisions, conventions, in-progress work and traps, compares the recorded git branch/HEAD against the current one, reports any conflict between the compaction summary and the file — the FILE always wins — then prints a self-audit, rules per /ktkit:self-decide on whether the checkpoint is safe to resume from, and resumes — never waiting for a confirmation. Trigger on `/ktkit:ccontinue <compact-file>`, or when the user wants to resume a pipeline after compaction. Pair skill of /ktkit:ccompact."
 argument-hint: "<.compact.md written by /ktkit:ccompact>"
 ---
 
@@ -57,7 +57,7 @@ Struck-through rows in §2 marked `SUPERSEDED` are history: the decision no long
      git status --short          vs section 1
 4. Print the self-audit block (below).
 5. Report every conflict between the compaction summary and the file. File wins (I5).
-6. STOP. Wait for the user to confirm before editing, running, or committing anything.
+6. Rule per `/ktkit:self-decide` on whether the checkpoint is safe to resume from — a branch/HEAD mismatch or a conflict the file cannot explain is the evidence against — print the ruling, and resume the in-progress work. Unsafe ⇒ do not edit, run or commit anything; say why and what would make it safe. ⛔ Never wait for a confirmation.
 ```
 
 ### Step 3 — how to read the git comparison
@@ -113,7 +113,7 @@ If you finish a meaningful chunk of work and notice the context filling up, it i
 
 ## Never do
 
-- Never start editing, running, or committing before the user confirms the self-audit.
+- Never start editing, running, or committing before the self-audit is printed and ruled safe.
 - Never trust the compaction summary over the checkpoint file.
 - Never silently reconcile a conflict — name it.
 - Never merge older rounds into the newest; each round is self-contained by construction.

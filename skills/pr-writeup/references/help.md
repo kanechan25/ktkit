@@ -29,7 +29,7 @@ standing to a commit body.
 # draft it into a file and leave the PR completely alone
 /ktkit:pr-writeup 412 --out
 
-# a batch run where the rewrite was already agreed — no confirm gate
+# --apply still parses, but is a no-op since 7.0.0: no run waits for a confirmation
 /ktkit:pr-writeup 412 --apply
 
 # the commits point at a design document, and you want it opened
@@ -44,7 +44,7 @@ standing to a commit body.
 | Flag | What it does |
 | ---- | ------------ |
 | `--out [<file.md>]` | Writes the write-up to a file and **leaves the PR untouched**. Bare, the file is `.claude/claude/implemented/pr-<N>.writeup.md`; with a path, that path verbatim. |
-| `--apply` | Skips the confirm gate. Nothing else — the render check after the write still runs. |
+| `--apply` | No-op since 7.0.0, kept for callers that pass it. The render check after the write still runs. |
 | `--follow-refs` | Permits opening the documents or issues the commits point at. Off by default; a diff is still forbidden, on or off. |
 | `--no-emoji` | ⛔ → `NOTE:`, ⚠️ → `WARNING:`, 🎯 → `VERIFIED:`, 🔴 → `IMPORTANT:`. The rules do not change, only the markers. |
 
@@ -58,8 +58,7 @@ the PR's title and body, rewritten          the default — one forge write, not
 .claude/claude/implemented/pr-<N>.writeup.md   with a bare --out; the PR is untouched
 ```
 
-Both go through the same confirm gate first: the full proposed title and body are printed, together
-with what changes against the current body and what is preserved verbatim.
+Both go through the same pre-write check first: the full proposed title and body are printed, together with what changes against the current body and what is preserved verbatim. Nothing waits for a reply.
 
 ## The ceiling, stated plainly
 
@@ -79,7 +78,7 @@ The fix is upstream: write the body of the commit while you still remember why.
 | Pass it a PR whose branch is not checked out and then trust `git log` | It fetches through the API for exactly this reason: on the wrong branch, `git log` returns 0 commits and an empty PR looks identical. |
 | Ask it to "verify" a claim by reading the source | Every number must come from a commit body, the stat, or your pasted context. There is no tier that reads code. |
 | Add an issue link through it | `Closes #N` and `Part of #N` are preserved verbatim and never invented. |
-| Use `--apply` to move faster on a PR people are already reviewing | The gate is the only thing standing between a bad rewrite and an outward-facing page. |
+| Skip reading the printed pre-write check on a PR people are already reviewing | Nothing waits for you any more, so that printout is the record of what changed; the forge's edit history is the undo. |
 
 ## See also
 

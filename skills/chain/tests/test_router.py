@@ -10,7 +10,7 @@ phase 01 has been paid for. The refusal has to survive the widening.
 These checks read the tables, not the sentences around them, so they fail when
 the structure changes rather than when somebody rewords a paragraph:
 
-  T1  the source table still has exactly three rows, and the last one asks
+  T1  the source table still has exactly three rows, and the last one rules
   T2  every lane flag names a lane the dispatch table can run
   T3  `--feature` is an alias, not a fifth lane
   T4  every lane flag is documented in `## Arguments`
@@ -94,8 +94,9 @@ def test_t1_the_source_table_is_still_three_rows_ending_in_a_question():
           [r[0] for r in rows])
     check("T1 they are numbered 1, 2, 3",
           [r[0] for r in rows] == ["1", "2", "3"], [r[0] for r in rows])
-    check("T1 the last row asks rather than deciding",
-          bool(rows) and "Ask" in rows[-1][1], rows[-1][1] if rows else "")
+    check("T1 the last row rules through self-decide rather than asking",
+          bool(rows) and "Self-decide" in rows[-1][1] and "/ktkit:self-decide" in rows[-1][2],
+          rows[-1][1] if rows else "")
     check("T1 and the no-fourth-row rule is still stated",
           "no fourth row" in flat(CHAIN).lower(), "")
 

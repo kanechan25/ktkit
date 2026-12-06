@@ -114,7 +114,7 @@ a diff, never an effort estimate; the lint rejects a row carrying one.
 | `--probe ...,runtime` | **never default** | Touches a live system. Runs only when you type its name. |
 | `--rounds N \| auto` | `auto` = 3 | A small document set converges at `2`. |
 | `--incremental` | on when a prior report exists | Re-run after the documents changed. Wave 1 is about two thirds of the cost, so this is the biggest lever. |
-| `--out <path>` | **asked, never assumed** | Where the run writes — the report, and with it the whole directory. Omit it and step 0 prints a suggested path with the tree it would create, then **stops for your answer**; nothing is measured and no directory is created until you confirm. A path outside `.claude/` is rejected with the reason. |
+| `--out <path>` | **derived and printed, never silent** | Where the run writes — the report, and with it the whole directory. Omit it and step 0 prints the derived path with the tree it will create, then **uses it** without waiting; rerun with `--out` to choose another. A path outside `.claude/` is rejected with the reason. |
 | `--handoff on\|off` | `on` | `off` stops after evidence — use it to look before the review waves spend anything. |
 | `--max-questions N` | `3` | Ceiling on questions that reach you, across the **whole run**. |
 | `--lang <code>` | inherit | Output language. Stated, never guessed. |

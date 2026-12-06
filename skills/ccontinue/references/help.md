@@ -23,7 +23,7 @@ branch and HEAD against the current ones, prints a self-audit, and **waits** bef
 
 A self-audit block: the goal, the binding decisions, what is in progress, the traps, and the git
 comparison. **Every conflict between the compaction summary and the file is reported, and the file
-wins.** Then it stops and waits for you to confirm.
+wins.** Then it rules on whether the checkpoint is safe to resume from, prints the ruling, and resumes — it does not wait for you.
 
 ## Do not
 
@@ -31,7 +31,7 @@ wins.** Then it stops and waits for you to confirm.
 | ------------ | --- |
 | Trust the compaction summary over the file | That is the exact failure this skill exists to catch. |
 | Stitch older rounds together | The highest `## Round N` is self-contained. Older rounds are history. |
-| Let it edit, run or commit before you confirm | It stops for a reason: the context it just rebuilt has not been checked by a human yet. |
+| Let it edit, run or commit before the self-audit is printed and ruled safe | The context it just rebuilt is only as good as that check; a branch/HEAD mismatch means it does not resume. |
 
 ## See also
 

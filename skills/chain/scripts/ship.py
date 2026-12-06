@@ -283,8 +283,9 @@ def do_done(a):
 # ---------------------------------------------------------------- context
 
 NOT_RECORDED = "- not recorded"
-# Evidence a chain run without --confirm writes when it closes a T4 row on its
-# default. Such a row was never put to anybody, so it must not read as decided.
+# Evidence a chain run writes when it closes a T4 row on a self-decide ruling
+# (or, before 7.0.0, on its default without --confirm). Such a row was never
+# put to anybody, so it must not read as decided.
 AUTO_ACCEPTED = "auto-accepted"
 
 
@@ -335,7 +336,7 @@ def do_context(a):
     out += ["", "## Decided by the user at a gate", ""]
     out += ["- %s %s -> %s" % (r["id"], r["question"], r["conclusion"]) for r in decided] \
         or [NOT_RECORDED]
-    out += ["", "## Defaults auto-accepted (run without --confirm)", ""]
+    out += ["", "## Rulings auto-accepted (self-decided, never put to the user)", ""]
     out += ["- %s %s -> %s" % (r["id"], r["question"], r["conclusion"]) for r in auto] \
         or ["- none"]
     out += ["", "## Still open", ""]

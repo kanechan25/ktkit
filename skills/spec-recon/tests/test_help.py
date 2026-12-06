@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 SKILLS = os.path.join(ROOT, "skills")
 HELP_PY = os.path.join(ROOT, "scripts", "help.py")
-HOOK = os.path.join(ROOT, "hooks", "confirm-marker.py")
+HOOK = os.path.join(ROOT, "hooks", "session-rules.py")
 
 # `--help` and `-h` are the protocol itself, installed by the SessionStart hook
 # rather than declared by any skill. Every page may name them.

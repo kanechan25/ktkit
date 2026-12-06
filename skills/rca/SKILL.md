@@ -27,7 +27,7 @@ Perform a disciplined, evidence-based root cause analysis. **NO guessing. NO ass
   This governs *steps*. Inside one step, several `ktkit:escalation-resolver` subagents answering
   independent questions **are** dispatched in one message — that is one step, not several.
 - **No fix yet**: This command investigates only. Code changes happen in `/ktkit:bug-fix-specs` → `/ktkit:bug-fix-execute`.
-- **Stop condition**: If blast radius returns HIGH or CRITICAL → stop, present report, wait for user confirmation before proceeding.
+- **Blast radius HIGH or CRITICAL**: do not stop to ask. Rule per `/ktkit:self-decide` whether the investigation continues as scoped or narrows, record the ruling in the report, and carry on.
 - **Data Provenance**: If a bug is traced to input data (params/props), you MUST identify its source. Distinguish between **Missing Logic** (data was never updated/calculated) and **Faulty Logic** (update logic exists but is incorrect). 
 - **No Assumption on Requirements** — never *assume*, but resolving is not assuming. An ambiguous
   expected behaviour is an **unknown**: run it through `/ktkit:escalation-ladder` and route it by

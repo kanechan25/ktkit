@@ -29,7 +29,7 @@ Every unknown gets classified into exactly one tier **before** you do anything w
 | **T2 · CONFLICT** | Two sources say different things and **both cite evidence** | one round of cross-examination | One side refuted **with evidence** |
 | **T3 · EXTERNAL FACT** | The fact lives outside the project: library or API behaviour, a format, a standard, a service limit | you, via the portable ladder below | An authoritative source **plus its version** |
 | **T3.5 · EVIDENCED ASSUMPTION** | Two readings exist, **but one has more evidence** — a convention repeated across the project, a precedent elsewhere, what the code does, what the history shows — **and** being wrong is cheap to correct | you | A reading, its evidence, and a **falsifier** |
-| **T4 · TRUE AMBIGUITY** | Two or more readings are equally supported, the consequences differ materially, and being wrong is expensive or hard to reverse. Nobody has made this decision yet | **the user** | The user decides — or the recorded default applies |
+| **T4 · TRUE AMBIGUITY** | Two or more readings are equally supported, the consequences differ materially, and being wrong is expensive or hard to reverse. Nobody has made this decision yet | **`/ktkit:self-decide`** — never a question to the user | A ruling with its evidence, the alternative it rejected and a falsifier, reported so the user can overturn it — never waited on |
 
 **You may only move up a tier by proving the tier below is exhausted. Not by finding it hard.**
 Every tier has a written exit criterion precisely so "exhausted" is a claim someone else can check.
@@ -188,30 +188,28 @@ Ruling: <what you decided> — <why> — <what it costs if wrong>
 and keep going. A wrong ruling costs rework the user can see and undo; a session parked on a
 question costs their whole day and buys nothing.
 
-**Four things stop you, and only these:**
+**Nothing stops you to ask. Four things raise the bar:**
 
 1. an irreversible or destructive operation;
 2. a security-sensitive action;
-3. a side effect outside this workspace that norms say you ask about first — a merge, a push to a
-   shared branch, a publish;
+3. a side effect outside this workspace — a merge, a push to a shared branch, a publish;
 4. a plan so broken that every path forward is a guess.
 
-Everything else is a ruling.
+For these, `/ktkit:self-decide` demands decisive evidence and the reversible variant first. With no reversible variant and evidence short of decisive, that one step is not run — recorded as a ruling, put first in the final report — and everything else carries on. Everything else is an ordinary ruling.
 
 ---
 
 ## T4 — the last resort
 
-An unknown reaches the user only when every box below is ticked. The boxes are not ceremony: each
-one names a place where the answer usually turns out to be available.
+An unknown reaches T4 — a `/ktkit:self-decide` ruling the user reads in the report, never a question they must answer — only when every box below is ticked. The boxes are not ceremony: each one names a place where the answer usually turns out to be available.
 
 1. T1 exhausted — the sources that exist this run, with the search terms and files recorded.
 2. T2 exhausted — one evidenced challenge has already run, or there is no second source to challenge.
 3. T3 exhausted — or the question is provably not an external fact.
 4. T3.5 rejected, **saying which half failed**: no reading has more evidence, and/or being wrong is
    expensive.
-5. The user has not already answered it — re-read the request **and the decision log** before asking.
-6. Options, consequences, a **recommendation**, and a **default** are all written out.
+5. The user has not already answered it — re-read the request **and the decision log** before ruling.
+6. Options, consequences, the **ruling** `/ktkit:self-decide` reached, and its **falsifier** are all written out.
 
 Then four rules on top:
 
@@ -220,15 +218,14 @@ Then four rules on top:
 * **Cap the count at 3.** Above the cap, do **not** ask seven questions: group them and report one
   finding — `N ambiguities of the same kind` — with three representatives. Seven separate questions
   interrupt seven times and still fail to say that the request is missing a section.
-* **Every row carries a default, phrased so silence is a valid answer.** The default is applied and
-  recorded as an assumption. No gate blocks indefinitely.
-* **Recommend.** A question with no recommendation moves the whole task to the reader.
+* **Every row carries the ruling, already applied.** Nothing waits for a reply; the user overturns a row by saying so, and the run treats that as new input.
+* **Rule.** A row with no ruling moves the whole task to the reader.
 
 ### Gate format
 
 ```markdown
-## ⛔ NEEDS A DECISION — silence accepts the default (max 3 rows)
-| # | Question | Default applied | Recommendation | Cost if wrong | Where it changes |
+## ⛔ RULED WITHOUT YOU — already applied, overturn any row (max 3 rows)
+| # | Question | Ruling applied | Alternative rejected | Falsifier | Cost if wrong | Where it changes |
 
 ## ✅ SETTLED WITHOUT YOU (T1/T2/T3) — read only, no answer needed
 | Question | Tier | Conclusion | Evidence (file:line) |
@@ -283,7 +280,7 @@ itself a reason not to decide alone.
 | "Searching takes longer than asking" | Longer for you, slower for them, and their answer still has to be verified by the search you skipped. |
 | "I'm not sure how library X behaves — better confirm" | T3, not T4. The user is not an authoritative source for framework behaviour; the docs are. |
 | "The two sources disagree, let the user decide" | T2 has not run. One evidenced challenge first; the user gets only what survives it. |
-| "I'll ask each question as it comes up, to be safe" | Drip-feed. Batch every T4 into one gate at the end. |
+| "I'll ask each question as it comes up, to be safe" | No question is asked at all. Each T4 is a `/ktkit:self-decide` ruling, batched into one block at the end. |
 | "I remember that this caps at 100" | Memory is not a source. T3 needs a fetch and a version. |
 | "They probably mentioned it, but I'll confirm" | Re-read the request and the decision log. Asking for something already answered signals you did not read it. |
 | "No source could answer, so it's a question for the user" | If the portable steps failed, theirs would fail too. That is `Undecided` with the attempts recorded, not a gate. |
@@ -299,7 +296,8 @@ itself a reason not to decide alone.
 - About to ask about library or API behaviour instead of fetching its documentation
 - About to escalate a conflict without one evidenced challenge
 - About to record an assumption with no falsifier
-- About to open a gate with an unticked precondition, or with no default
+- About to ask the user anything instead of ruling through `/ktkit:self-decide`
+- About to open a gate with an unticked precondition, or with no ruling
 - About to ask more questions than the cap instead of reporting one finding about the request
 - About to present a reading you chose as established fact, with no assumption recorded
 - About to open files yourself instead of dispatching a resolver

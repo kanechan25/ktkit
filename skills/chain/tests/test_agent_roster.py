@@ -269,7 +269,7 @@ tools: [Read, Grep]""")
     step00 = chain[chain.index("### 00 — route"):chain.index("### 01 — analyse")]
     check("D1 step 00 scans the roster", "agents.py\" scan" in step00)
     check("D1 and prints it to the chat, verbatim", "into the chat, verbatim" in step00)
-    check("D1 and says it is not a gate", "Not a gate, and not governed by `--confirm`" in step00)
+    check("D1 and says it is not a gate", "Not a gate**: it is posted" in step00)
     check("D1 and prints it again at the end", "agents.py report" in step00)
     for sk in ("analyze-feat", "feat-req-specs", "rca", "bug-fix-specs", "escalation-ladder"):
         check("D2 %s routes business questions through the slot" % sk,

@@ -29,7 +29,7 @@ first-class sources. The invariant is not broken; the reviewers are handed more 
 | `--rounds N \| auto` | `auto` = 3 | Ceiling on review waves. Convergence may end sooner; the ceiling never forces an extra one. |
 | `--incremental` | on when a prior report is found | Analyse only what changed since that report. |
 | `--resume <dir>` | — | ⭐ **Continue a run that stopped at a boundary.** Reads `<dir>/steps/manifest.md` and restarts at the first row marked `missing` or `partial`. Rows marked `complete` are never re-run — their ID allocations are cited by later rows, and re-minting them silently repoints every citation. This is what `budget.py` prints when a ceiling is reached; stopping is a normal outcome, so resuming has to be one too. |
-| `--out <path>` | **asked, never assumed** | **The report file, and with it the whole output directory.** A run writes a directory — report, `recon.json`, seven step files, one evidence file per probe — and every later phase cites paths inside it. So without this flag the run does not pick a location: step 0 prints a suggestion and **stops for your answer**. Working files live in `<dir>/<base>/`, never loose beside the report. |
+| `--out <path>` | **derived and printed, never silent** | **The report file, and with it the whole output directory.** A run writes a directory — report, `recon.json`, seven step files, one evidence file per probe — and every later phase cites paths inside it. So without this flag step 0 derives a location, prints it with the tree it will create, and **uses it** — a ruling per `/ktkit:self-decide`, overturned by rerunning with `--out`. Working files live in `<dir>/<base>/`, never loose beside the report. |
 | `--handoff on\|off` | `on` | Hand phases 3–4 to `ktkit:docs-review --evidence <dir>`. `off` stops after evidence, which is also how this skill is tested. |
 | `--max-questions N` | `3` | Ceiling on rows that reach you. Counts across the **whole run**, not per round. |
 | `--lang <code>` | inherit | Output language. Stated, never guessed from the inputs. |
@@ -68,7 +68,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/skills/spec-recon/scripts/resolve_out.py" \
 | Exit | Meaning | What you do |
 | ---- | ------- | ----------- |
 | `0` | `--out` was given and lands inside `.claude/` | Echo the two lines it printed, continue. |
-| `3` | no `--out` | ⛔ **Print its output verbatim and STOP.** Wait for the user to confirm the suggested path or name another. Measure nothing, spawn nothing, create no directory. |
+| `3` | no `--out` | ⛔ **Print its output verbatim, then use `SUGGEST=` as the output path.** The suggestion is derived, not invented, so it is the ruling; ⛔ do not wait for a reply. Nothing is measured before it is printed. |
 | `2` | `--out` was given and is not usable | Print the reason and the suggestion. Stop. Do not silently substitute. |
 
 The suggestion is derived, not invented: the mirror algorithm is the one in
@@ -470,7 +470,7 @@ directory. That is the supported way to use this skill on its own.
 - Report an `UPHELD` absence for a file the relevance gate excluded; that verdict is `not-accessed`
 - Narrow the input set without writing `steps/01b-relevance.md` and the report's `## Not read` section
 - Treat `GATE-DECLINED` or a quota `SKIP` as a failure — both mean *continue, and say so*
-- Measure, spawn, or create a directory before the output path is confirmed — see Phase 0 step 0
+- Measure, spawn, or create a directory before the output path is settled and printed — see Phase 0 step 0
 - Substitute a path of your own when `resolve_out.py` rejected the one you were given
 - Report a token figure an agent actually returned as though you had estimated it, or fill a
   missing one with an average — `cost_log.py` records a gap as a gap

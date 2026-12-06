@@ -1,6 +1,6 @@
 ---
 name: translate-file
-description: Use when the user wants to translate a file's textual content from English or Japanese into Vietnamese while preserving structure/formatting. Triggers "/ktkit:translate-file <path>", "dịch file này sang tiếng Việt". Translates ONLY prose/presentation; keeps every vie-non-trans token unchanged (technical terms, identifiers, proper nouns, module/function/component names, code, file paths, CLI commands, URLs, JSON keys, brand names) in its original language. Japanese proper nouns that stay untranslated get an English gloss in parentheses, e.g. 編集中 (Editing). ALWAYS confirms the exact source file first and BLOCKS until the user confirms before translating; if the source file cannot be determined it STOPS and asks for it. Writes <stem>_vi.<ext> next to the source; never edits the original.
+description: Use when the user wants to translate a file's textual content from English or Japanese into Vietnamese while preserving structure/formatting. Triggers "/ktkit:translate-file <path>", "dịch file này sang tiếng Việt". Translates ONLY prose/presentation; keeps every vie-non-trans token unchanged (technical terms, identifiers, proper nouns, module/function/component names, code, file paths, CLI commands, URLs, JSON keys, brand names) in its original language. Japanese proper nouns that stay untranslated get an English gloss in parentheses, e.g. 編集中 (Editing). Announces the exact source file and translates without a confirm gate; a missing argument is ruled on from the conversation, and only when nothing points at one file does it stop and say so. Writes <stem>_vi.<ext> next to the source; never edits the original.
 argument-hint: "<path/to/source-file> — English/Japanese file; output written as <stem>_vi.<ext> beside it"
 user-invocable: true
 ---
@@ -15,8 +15,8 @@ as written. Write the result to `<stem>_vi.<ext>` beside the source. **Never edi
 
 ## ⛔ Hard guardrails (NEVER break)
 
-- **ALWAYS confirm the source file FIRST** (Step 2) and BLOCK until the user replies `confirm`. No translation before explicit confirm.
-- **If the source file cannot be determined** (missing arg, empty/unclear path) → **STOP and ask the user to supply it**. NEVER guess which file.
+- **Announce the source file FIRST** (Step 2), then translate — no confirm gate (per `/ktkit:self-decide`).
+- **If the argument is missing or unclear** → rule per `/ktkit:self-decide` from the conversation (the file just named, opened or written) and print the ruling. Nothing in the conversation points at one file → STOP and say so: that is missing input, not a question. Never pick a file with no evidence.
 - Only mutation allowed: write the single output file `<stem>_vi.<ext>` (Step 6). NEVER modify the original.
 - NEVER translate/alter identifiers, code symbols, file paths, CLI commands, URLs, JSON keys, proper nouns.
 - NEVER change anything inside code blocks / inline code — copy verbatim.
@@ -67,29 +67,25 @@ prose part of headings, prose inside table cells & list items, prose annotations
 $ARGUMENTS = "<path/to/source-file>"
 ```
 
-- Resolve to an absolute path. If **missing / empty / cannot determine** → **STOP**, ask the user to
-  supply the exact path. Do NOT guess.
+- Resolve to an absolute path. If **missing / empty / unclear** → rule from the conversation per the guardrail above; no evidence for one file → **STOP** and say so.
 - If the path does **not exist** → STOP, report the wrong path.
 
-## Step 2 — CONFIRM gate (MANDATORY, before any translation)
+## Step 2 — Announce the file (no gate)
 
-Post this and BLOCK until the user confirms:
+Print one line and go straight on — ⛔ do not wait for a reply:
 
 ```
-File gốc cần dịch là: `<resolved-path>` — đúng không?
-(→ dịch sang tiếng Việt, ghi ra `<stem>_vi.<ext>` cạnh file gốc)
-Reply `confirm` để dịch · `abort` để hủy · `modify: <path>` để đổi file.
+Dịch: `<resolved-path>` → `<stem>_vi.<ext>` (cạnh file gốc).
 ```
 
-- Translate ONLY on an explicit `confirm`. Silence / tangential reply → do NOT translate.
-- `abort` → cancel + report. `modify: <path>` → switch to the new path and repost this gate for it.
+The only write is a new file beside the original, which is never touched, so there is nothing to confirm: a wrong file costs one deleted output.
 
 ## Step 3 — Detect type & language + scope check
 
 | Type | Handling |
 |---|---|
 | Text/doc (`.md`, `.txt`, `.mdx`, `.rst`, `.adoc`, plain text) | ✅ Primary. Translate prose, keep structure. |
-| Data with prose (`.csv`, `.json`, `.yaml` with prose values) | ⚠️ Translate only prose values; keep keys/schema/numbers/enums. Ask if it risks breaking format. |
+| Data with prose (`.csv`, `.json`, `.yaml` with prose values) | ⚠️ Translate only prose values; keep keys/schema/numbers/enums. If a value's translation would break the format, keep it verbatim and list it. |
 | Source code (`.cs`, `.ts`, `.tsx`, `.py`…) | ❌ Do NOT translate to Vietnamese (repo "code/comments English-only" rule). Explain and decline. |
 | Binary (`.docx`, `.xlsx`, `.pdf`, images…) | ❌ STOP. Cannot read/write text directly. For images → suggest the `translate-image` skill. |
 
@@ -110,7 +106,7 @@ Sanity-check: same headings/sections/code blocks present; identifiers untouched.
   - `spec.txt` → `spec_vi.txt`
   - `a.design.md` → `a.design_vi.md`
   - no extension (`NOTES`) → `NOTES_vi`
-- If `<stem>_vi.<ext>` already exists → ask to overwrite, or write `<stem>_vi.<n>.<ext>`.
+- If `<stem>_vi.<ext>` already exists → never overwrite: write `<stem>_vi.<n>.<ext>` and say so.
 - Never edit the original file.
 
 ## Step 7 — Chat summary (4–6 lines)
@@ -126,14 +122,13 @@ JP giữ + gloss: {số lượng / vài ví dụ 編集中 (Editing)}
 
 | Case | Handling |
 |---|---|
-| Missing arg / source not determinable | STOP, ask user to supply path. Do NOT guess, do NOT confirm. |
+| Missing arg | Rule from the conversation per `/ktkit:self-decide`; nothing points at one file → STOP and say so. |
 | Path does not exist | STOP, report wrong path. |
-| User doesn't reply `confirm` (silent/off-topic) | Do NOT translate — wait / re-post the gate. |
-| `modify: <path>` | Switch to new path → repost the confirm gate for it. |
+| User names a different file afterwards | Translate that one too; the earlier output stays unless they say to delete it. |
 | Binary file (docx/xlsx/pdf) | STOP; for images suggest `translate-image`. |
 | Source code file | Decline VI translation (repo rule); explain. |
 | Pure-English file (no JP) | Still translate EN prose → VI, keep identifiers. |
-| Output `_vi` already exists | Ask to overwrite or write `<stem>_vi.<n>.<ext>`. |
+| Output `_vi` already exists | Never overwrite: write `<stem>_vi.<n>.<ext>` and say so. |
 | Very large file | Translate fully, no truncation; batch internally if needed, drop nothing. |
 | Ambiguous JP "is it a proper noun?" | Fixed label/status/enum/identifier → keep + gloss; prose → translate straight. When unsure on a business noun, prefer keep + gloss. |
 

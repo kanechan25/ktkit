@@ -227,14 +227,7 @@ The `feat-` / `bug-` prefix used to keep a feature and a bug of the same name ap
 Before `mkdir`/write, check whether `.claude/claude/specs/<rel-dir>/<base>/fix.md` already exists:
 
 - **Does not exist** → proceed.
-- **Exists** → STOP and ask, do not guess:
-  ```
-  Fix plan đã tồn tại: .claude/claude/specs/<rel-dir>/<base>/fix.md
-  (u) update — ghi đè spec cũ, giữ nguyên checklists/
-  (n) new — đặt <base> khác, nhập tên
-  (a) abort
-  ```
-  Wait for the answer. On `u`, overwrite `fix.md` **only** — never delete or rewrite anything under `checklists/`.
+- **Exists** → do not ask; rule per `/ktkit:self-decide`. The input is the same requirement as the existing `fix.md` (same source file, same issue) ⇒ **update**: overwrite `fix.md` **only** — never delete or rewrite anything under `checklists/`. A different requirement collided on the name ⇒ **new**: derive another `<base>` from the input (`<base>-2`, `-3`, …). Print the ruling and the path written.
 
 ### STEP 4.6 — RESOLVE, THEN (MAYBE) ASK
 > Goal: tighten the spec by **resolving** what is unclear, not by interviewing the user

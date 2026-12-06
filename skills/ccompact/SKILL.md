@@ -119,7 +119,7 @@ Then `mkdir -p` the target directory.
 
 ### No argument given
 
-Rare — the expected workflow always passes the file. Handle it softly: infer the spec/pipeline/analyze file this session has been executing **from the conversation**, print the proposed output path, and **ask the user to confirm** before writing. Never invent a slug and never write silently.
+Rare — the expected workflow always passes the file. Handle it softly: infer the spec/pipeline/analyze file this session has been executing **from the conversation**, rule on it per `/ktkit:self-decide` — the file this session executed most recently is the proposal, the next most likely one the alternative — then print the inferred file, the output path and the ruling, and write. Never invent a slug. Nothing in the conversation points at a file ⇒ stop and say so; that is missing input, not a question.
 
 ### Target file already exists
 
@@ -242,7 +242,7 @@ All paths inside the body must be **repo-root-relative** — never `./`, never a
 ## A5. Execution steps
 
 ```
-1. Resolve <compact-file> (A1). Print it. If inferred, ask for confirmation.
+1. Resolve <compact-file> (A1). Print it. If inferred, print the ruling too (see *No argument given*).
 2. mkdir -p its directory.
 3. If it exists → decide append-round / --tag / abort (A1).
 3b. If round ≥ 2 → Read the existing file, extract still-binding sections 2 and 8.
@@ -303,8 +303,7 @@ Age comes from **file mtime**, not the `created` field. Appending a round refres
    backwards, and showing both sides is the cheapest guard against that.
 5. WARN: <compact-root> is gitignored — there is NO git undo.
    (verify with `git check-ignore -v <compact-root>`)
-6. Confirm gate: use the literal phrase `confirm with me`, and BLOCK until the
-   user replies confirm / abort.
+6. No confirm gate — the `--clear` the user typed is the decision. Rule per `/ktkit:self-decide`: a matched file modified in the last 24 h may belong to a pipeline still in flight, so KEEP it and list it as kept; delete the rest.
 7. Delete the matched files, prune empty directories, KEEP <compact-root> itself.
 8. Print how many were deleted and how many remain.
 ```
@@ -320,5 +319,5 @@ Age comes from **file mtime**, not the `created` field. Appending a round refres
 - Never write to `CLAUDE.md`, `.claude/CLAUDE.md`, or any shared rule file.
 - Never hardcode a repo name, branch, SHA or date — derive them at runtime. The `.claude/claude`
   layout is the exception: it is the plugin's rule, so it IS hardcoded (A1).
-- Never delete anything in Mode B without the confirm gate.
+- Never delete anything in Mode B that step 6 kept, or that the `--clear` scope does not match.
 - Never invent a file path, identifier, or command that was not actually used.

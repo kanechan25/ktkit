@@ -15,7 +15,7 @@ order. This is that check:
   G3  a failing gate sends work back rather than producing a finding
   G4  the test command is read from the repository, never guessed, and the
       preflight group that locates it exists
-  G5  SKIP means ask once and record the answer, not fall back to a default
+  G5  SKIP means rule once and record the ruling, not fall back to a default
 
 G2 is the one that breaks silently. Reword the section and the sentences still
 read correctly while the order they describe has reversed, so the check compares
@@ -133,11 +133,12 @@ def test_g4_the_command_comes_from_the_repository():
 
 def test_g5_skip_means_ask_once():
     block = re.sub(r"\s+", " ", step_05())
-    check("G5 SKIP is handled explicitly", "`SKIP` means ask, once" in block, "")
-    check("G5 the answer is recorded so it is asked once",
+    check("G5 SKIP is handled explicitly", "`SKIP` means rule, once" in block, "")
+    check("G5 the ruling is recorded so it is made once",
           "<chain-dir>/testcmd" in block, "")
-    check("G5 and asked inside the existing step-00 block, not as a new gate",
+    check("G5 and ruled inside the existing step-00 block, not as a new gate",
           "same block as the other" in block, "")
+    check("G5 nothing found claims no green", "claims no green" in block, "")
     pre = read(PREFLIGHT)
     check("G5 preflight returns SKIP rather than guessing",
           'Result("SKIP", "test command"' in pre, "")

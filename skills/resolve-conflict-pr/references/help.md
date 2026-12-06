@@ -34,13 +34,11 @@ force-pushes or creates a branch.
 | `--report [<file.md>]` | Also writes the resolution table to a file. Off by default — the result is in the chat only. Bare: `.claude/claude/resolve-conflict-pr/pr-<N>-<head branch>.conflict.md`; with a path, that path. |
 | `--dry-run` | Resolves and runs every gate, then stops: no commit, no push. The worktree is kept and its path printed. |
 
-## When it stops and asks
+## When it rules instead of asking
 
-Only for an **intent conflict** — one side deletes or replaces what the other side changed, or both
-set the same thing differently on purpose. All of them come in one block. Your answer is also the
-approval to commit and push: the run does not stop again unless a gate goes red.
+An **intent conflict** — one side deletes or replaces what the other side changed, or both set the same thing differently on purpose — is ruled on per `/ktkit:self-decide`, from the commits, the PR and issue bodies, and the base branch's later history. All the rulings come in one block and go into the merge commit body. The run does not stop unless a gate goes red.
 
-Once per repository it also asks for the **verify command**, and keeps it in
+Once per repository it also derives the **verify command** from the repository, and keeps it in
 `.claude/claude/resolve-conflict-pr/verify.cmd` — one shell line per check, run from the worktree
 root. It must install dependencies itself when the check needs them; write `none` to skip building.
 

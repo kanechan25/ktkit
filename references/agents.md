@@ -93,8 +93,8 @@ Each line carries the agent, the reason, the slot affected and what runs instead
 Two kinds of information line follow: a slot no project agent fits, and a repository with no
 `.claude/agents/` at all. A roster with nothing to report prints one line: the assignment.
 
-⛔ **This is not a gate and does not depend on `--confirm`.** It is printed and the run continues.
-Gates in `auto` mode are written to files and never posted; this block is always posted. A map file
+⛔ **This is not a gate.** It is printed and the run continues.
+Gates are written to files and never posted; this block is always posted. A map file
 may name an `S1` or `S3` agent — that is the way to use one — and the user who wrote it has accepted
 what the warning said.
 

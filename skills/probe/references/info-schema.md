@@ -34,7 +34,7 @@ behind a symlink that points outside the repository is not tracked, and that is 
 | `viewport` | optional | otherwise Chrome's default |
 | `write_action_hints` | optional | extra write-button words for this repository's UI language |
 | `auth_url_patterns` | optional | login endpoints exempt from the write-request check; default `login, signin, auth, token, session` |
-| `evidence_base` | optional | the root the evidence question proposes under (absent ⇒ `<repo>/.claude/claude/probe-live/`); still always asked, and a folder the operator names always wins |
+| `evidence_base` | optional | the root P4 puts evidence under (absent ⇒ `<repo>/.claude/claude/probe-live/`); a folder the operator names always wins |
 
 Database needed or not is decided per probe. Not needed and still a placeholder ⇒ a yellow warning,
 never a stop.

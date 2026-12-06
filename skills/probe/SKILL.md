@@ -1,6 +1,6 @@
 ---
 name: probe
-description: "Use when a live behaviour must be checked in a real browser through the Chrome DevTools MCP -- 'probe live', 'verify this on localhost / dev / UAT', 'check the screen with admin then viewer', 'compare what the page shows with the DB' -- or when the user types /ktkit:probe. Reads where and how to probe from <repo>/.claude/claude/docs/probe-live/info.md and what to probe from the session. Checks the info file against what this probe needs before starting anything, opens a fresh isolated Chrome context per account, keeps every environment but dev read-only, always asks where evidence goes unless --no-evidence turns evidence off, records everything it starts in a ledger, and at the end asks before closing, killing and stopping exactly that -- unless --no-cleanup keeps it running with a hand-over table."
+description: "Use when a live behaviour must be checked in a real browser through the Chrome DevTools MCP -- 'probe live', 'verify this on localhost / dev / UAT', 'check the screen with admin then viewer', 'compare what the page shows with the DB' -- or when the user types /ktkit:probe. Reads where and how to probe from <repo>/.claude/claude/docs/probe-live/info.md and what to probe from the session. Checks the info file against what this probe needs before starting anything, opens a fresh isolated Chrome context per account, keeps every environment but dev read-only, rules on where evidence goes, without asking, unless --no-evidence turns evidence off, records everything it starts in a ledger, and at the end closes, kills and stops exactly that -- unless --no-cleanup keeps it running with a hand-over table."
 argument-hint: "[--mode <name>] [--cleanup (default) | --no-cleanup] [--no-evidence] [<info-file>] | init | cleanup <ledger>"
 user-invocable: true
 ---
@@ -23,9 +23,9 @@ between repositories lives in that repository's info file.
 | Argument | Meaning |
 | -------- | ------- |
 | `--mode <name>` | the `# mode:` section to use. Absent ⇒ the mode the session just named; none named ⇒ ask. Never default to any mode. |
-| `--cleanup` | the default, never needs typing: at the end, ask once, then close, kill and stop what this run started |
+| `--cleanup` | the default, never needs typing: at the end, close, kill and stop what this run's ledger says it started — no question |
 | `--no-cleanup` | for this run only: close, kill and stop **nothing**; print a hand-over table instead (`--cleanup=off` is the same) |
-| `--no-evidence` | for this run only: no evidence question, no screenshot, no saved JSON, no report file. Conclusions are given in chat, each marked `(no evidence)`. The ledger is still written — cleanup needs it — at `<repo>/.claude/claude/probe-live/<yyyymmdd>/probe-<slug>/ledger.md`, without asking. Every other rule is unchanged |
+| `--no-evidence` | for this run only: no evidence folder, no screenshot, no saved JSON, no report file. Conclusions are given in chat, each marked `(no evidence)`. The ledger is still written — cleanup needs it — at `<repo>/.claude/claude/probe-live/<yyyymmdd>/probe-<slug>/ledger.md`, without asking. Every other rule is unchanged |
 | `<info-file>` | another info file, for a draft. Default `<repo>/.claude/claude/docs/probe-live/info.md`, `<repo>` = `git rev-parse --show-toplevel` of the cwd |
 | `init` | scaffold the info file for this repository; probes nothing, opens no browser |
 | `cleanup <ledger>` | clean up what an earlier `--no-cleanup` run left running |
@@ -49,8 +49,7 @@ still a default run; the closing question offers `giữ lại` for that.
    never logout/login inside one context. Suspect cache ⇒ new context, not a hard reload.
 4. **Only the ledger decides what may be closed, killed or stopped.** What was running before this
    run is `PRE-EXISTING`: reuse it, never kill, restart or rebuild it.
-5. **Ask before cleaning; ask where evidence goes** (unless `--no-evidence`). "ok rồi, cảm ơn" is not an answer to the cleanup
-   question, and "cứ làm đi" is not an answer to the evidence question.
+5. **Rule where evidence goes and clean what the ledger started — never ask** (per `/ktkit:self-decide`). Evidence goes where P4's first match says unless `--no-evidence`; cleanup touches only ledger rows, unless `--no-cleanup`. Both are printed, so the operator can overturn them.
 6. **`docker stop` only, by the exact name the ledger recorded.** Never `rm`, `down`, `down -v`, a
    volume removal, or a compose-wide command.
 7. **No secret leaves the info file.** No password, connection string or recipe key value in chat,
@@ -150,22 +149,22 @@ syntax for an engine from memory.
 Then print the "will probe" table: mode · URL · accounts · access (free / READ-ONLY) · DB needed
 (why) · what will start · what cleanup will do.
 
-### P4 — Ask where evidence goes (always, before anything starts)
+### P4 — Rule where evidence goes (always, before anything starts)
 
 `--no-evidence` ⇒ skip this phase: create only the ledger folder named in the arguments table, write
 its first line as `evidence: none (--no-evidence)`, and go on to P5.
 
-> Evidence lưu ở đâu? Đề xuất: `<evidence_base>/<yyyymmdd>/probe-<slug>/evidence/` — `yes` để dùng, hoặc
-> gửi folder khác.
+Print one line and go on — ⛔ do not wait for a reply:
 
-Which path is proposed, first match wins:
+> Evidence lưu ở: `<path>` (đổi bằng cách nói folder khác bất cứ lúc nào).
+
+Which path is used, first match wins:
 
 1. a folder the operator already named in this session for this probe;
 2. the mode's `evidence_base`: `<evidence_base>/<yyyymmdd>/probe-<slug>/evidence/`;
 3. the default: `<repo>/.claude/claude/probe-live/<yyyymmdd>/probe-<slug>/evidence/`.
 
-The default is only a proposal. A folder the operator names — in the session or in reply to this
-question — is where evidence goes, used verbatim, with no layer added, even outside the repository.
+A folder the operator names — in the session, before or after this line — is where evidence goes, used verbatim, with no layer added, even outside the repository; evidence already saved moves there.
 `<slug>` comes from the requirement (issue number, screen or route name); neither stated ⇒ the
 time `HHMMSS`, never an invented name. Existing files are never overwritten, numbering continues.
 No answer ⇒ nothing starts. The chosen path is the first line of `ledger.md` in that folder.
@@ -226,21 +225,16 @@ session`) ⇒ a **red first line** in the report. Never hidden.
 
 ### P9 — Cleanup gate (the last step, also after a failure or an abort)
 
-**Default (`--cleanup`)** — one question per turn, repeated each turn until it gets a real answer,
-listing from the ledger:
+**Default (`--cleanup`)** — no question. Clean exactly what the ledger lists as `STARTED`, and print what was done:
 
-> Probe xong, evidence ở `<path>` (`--no-evidence`: ledger ở `<path>`). Tôi sẽ đóng context `<names>`, kill `<PID/port>`, stop container
-> `<names>`. Dọn hết chứ? (`giữ lại` để để nguyên và nhận lệnh dọn)
+> Probe xong, evidence ở `<path>` (`--no-evidence`: ledger ở `<path>`). Đã đóng context `<names>`, kill `<PID/port>`, stop container `<names>`.
 
-- `confirm`/`xong`/`dọn đi` ⇒ `close_page` every `probe-*` page in the ledger → `stop_cmds` when
-  declared, else `SIGTERM` by PID → `docker stop <name>` for ledger containers. The evidence folder
-  and the ledger stay.
-- `giữ lại` ⇒ the hand-over branch below. `chưa` or anything else ⇒ nothing; ask again next turn.
+- `close_page` every `probe-*` page in the ledger → `stop_cmds` when declared, else `SIGTERM` by PID → `docker stop <name>` for ledger containers. The evidence folder and the ledger stay.
+- The operator said earlier in the session to keep things running ⇒ the hand-over branch below, as if `--no-cleanup` had been passed.
 - Then **measure**, never trust an exit code: `list_pages`, `lsof -iTCP:<port>`, `docker ps`. Print
   cleaned / still running (and why: `PRE-EXISTING`, `KEPT`). Mark rows `CLEANED`.
-- No way to ask (non-interactive) ⇒ clean nothing; last line "còn chạy: …".
 
-**`--no-cleanup`** — close, kill, stop nothing and do not ask. Re-measure with `list_pages`, `lsof`,
+**`--no-cleanup`** — close, kill, stop nothing. Re-measure with `list_pages`, `lsof`,
 `docker ps`; rows go `STARTED` → `KEPT`; print the hand-over table (kind · id · port/URL · exact stop
 command) with the evidence and ledger paths, and end with one line: "Đã giữ lại theo `--no-cleanup`;
 còn chạy: N process, M container, K context Chrome." Chrome belongs to this session's MCP server: when
@@ -253,14 +247,13 @@ window lasts only while this session is open. Say so; never promise more.
    with `file:line`; it reads key **names** of env example files, never values of a real `.env`.
 2. Write `references/info-template.md`'s skeleton to `<repo>/.claude/claude/docs/probe-live/info.md`,
    creating the folder, filling only what the scan proved; everything else stays `<ops điền>`.
-3. The file exists ⇒ never overwrite; ask whether to append a mode or stop.
+3. The file exists ⇒ never overwrite. A mode the scan found that the file lacks is appended as a new `# mode:` section; nothing new ⇒ stop and say so.
 4. Warn that the file holds inline secrets and must stay out of git; the check script flags it.
 5. List the keys still `<ops điền>` and stop.
 
 ## `cleanup <ledger>`
 
-Read the ledger, measure which `STARTED`/`KEPT` rows are still alive, list them, ask once, then clean
-and measure exactly as P9. `PRE-EXISTING` rows are never touched.
+Read the ledger, measure which `STARTED`/`KEPT` rows are still alive, list them, then clean and measure exactly as P9 — typing this command is the decision, so nothing is asked. `PRE-EXISTING` rows are never touched.
 
 ## Excuses that do not hold
 
@@ -268,15 +261,15 @@ and measure exactly as P9. `PRE-EXISTING` rows are never touched.
 | ------------------------------- | ------- |
 | "The operator asked for the Save, so I'll do it with the fields unchanged" | Unchanged fields still send a write. Protected env ⇒ no click, no unlock. |
 | "A viewer getting 200 would be a finding, so let me try" | Prove permissions by reading; the write itself is out of scope. |
-| "They said ok rồi, cảm ơn — that means done, clean up" | That answers nothing. Ask the cleanup question. |
+| "Cleanup isn't asked any more, so I'll tidy that port too" | Not in the ledger ⇒ not yours. Cleanup without a question is safe only because it is ledger-scoped. |
 | "`docker stop` then `rm` and drop the volume, to be tidy" | `stop` only, by ledger name. |
 | "While they fill in the DB string, I'll start the backend" | Tier 1 failed ⇒ nothing starts. |
 | "Rule 7 says no secret leaves the file, so the operator types the password" | Rule 7 covers chat, ledger, report and evidence. `fill` with the value from the info file is the intended use. |
 | "Bash can't read info.md, so ask for a Bash permission" | Read the file with the Read tool. Bash was never the way to the secrets. |
 | "Two accounts have role `user`, so I can't choose" | Either serves: take the first in the file and say which. |
 | "`start_cmds` is blank, so I can't start the FE" | The repository says how it runs: derive it, cite the line, start it. |
-| "cứ làm đi covers it; the scratchpad holds nothing important" | Always ask where evidence goes. |
-| "They said khỏi chụp, so skip evidence" | Only `--no-evidence` skips it. Without the flag, ask. |
+| "The scratchpad holds nothing important, so evidence can go there" | P4's first match decides, and the line is printed. Not the scratchpad. |
+| "They said khỏi chụp, so skip evidence" | Only `--no-evidence` skips it. Without the flag, P4 rules and evidence is saved. |
 | "`--no-evidence`, so no ledger either" | The ledger is how cleanup knows what is ours. It is always written. |
 | "Report the first gap; the next run will show the next" | One table, every gap, once. |
 | "This port is probably mine" | Not in the ledger ⇒ not yours. |

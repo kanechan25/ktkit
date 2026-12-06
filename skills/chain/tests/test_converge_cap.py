@@ -113,8 +113,8 @@ def test_c3_the_cap_appends_nothing_and_escalates():
         check("C3 %s records the reason rather than just stopping" % name,
               "survived both rounds" in f, "")
     f = plain(step_07())
-    check("C3 chain escalates through the confirm gate",
-          "/ktkit:confirm-with-me" in f, "")
+    check("C3 chain rules on the cap through self-decide",
+          "/ktkit:self-decide" in f, "")
     check("C3 and writes the reason into the manifest",
           "manifest.md" in f, "")
     check("C3 the escalation does not consume the run's question budget",

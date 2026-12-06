@@ -48,7 +48,7 @@ to work around. If the commits are thin, the output is thin **and says so** (§S
 ```
 /ktkit:pr-writeup [<#N> | <url>] [free-form context]
     [--out [<file.md>]]    write the result to a file; leave the PR untouched
-    [--apply]              skip the confirm gate (batch use)
+    [--apply]              no-op since 7.0.0: there is no confirm gate left to skip
     [--follow-refs]        allow opening the docs or issues the commits point at
     [--no-emoji]           replace the marker set with text prefixes
 ```
@@ -56,7 +56,7 @@ to work around. If the commits are thin, the output is thin **and says so** (§S
 | Flag | What it actually means |
 |---|---|
 | `--out` | The one way this skill produces no forge write at all. With a path, that path verbatim; bare, `<repo-root>/.claude/claude/implemented/pr-<N>.writeup.md`. Step 8 stops there. |
-| `--apply` | ⛔ Skips **the confirm gate only**. It does not skip Step 9's render check, and it does not license reading the diff. Meant for a batch run where a human already agreed to the rewrite. |
+| `--apply` | No-op since 7.0.0, kept so callers that pass it (`/ktkit:create-pr`) keep working. Step 7 no longer waits for anyone, with or without it; Step 9's render check still runs, and nothing licenses reading the diff. |
 | `--follow-refs` | Off by default because a commit pointing at a design document invites an unbounded read. On, the referenced document may be opened — a diff still may not. |
 | `--no-emoji` | For repositories that forbid emoji. ⛔ → `NOTE:`, ⚠️ → `WARNING:`, 🎯 → `VERIFIED:`, 🔴 → `IMPORTANT:`. The rules themselves do not change. |
 
@@ -100,7 +100,7 @@ they are present; `gh` is the fallback. On some machines `gh` fails inside the s
 certificate error from a corporate proxy while working fine outside it — on that error, retry the
 same command outside the sandbox. Do not conclude the PR is unreachable.
 
-A `merged` or `closed` PR is edited **normally** — no extra confirmation beyond Step 7's gate.
+A `merged` or `closed` PR is edited **normally** — no confirmation; Step 7's pre-write check applies as to any PR.
 
 ## Step 2 — Fetch the material
 
@@ -221,14 +221,14 @@ input, not a reason to halt.
 Equally: ⛔ never write a number, a count, a percentage or a "verified" claim the sources do not
 contain. Line counts are **not** record counts, test counts, or user impact.
 
-## Step 7 — Confirm gate 🔴
+## Step 7 — Pre-write check 🔴
 
-Updating a PR is outward-facing — people are reading it. Unless `--apply`:
+Updating a PR is outward-facing — people are reading it — but the forge keeps every edit, so a bad rewrite is undone in one click. Nothing waits for a reply:
 
 1. Print the **full** proposed title and body, not a summary.
 2. Print what changes against the current body, and call out everything preserved verbatim.
 3. List the items marked `<!-- TBD -->`.
-4. BLOCK until the user replies `confirm` / `abort` / `modify: <change>`.
+4. Rule per `/ktkit:self-decide` on anything the check above turned up — a preserved block that would be lost, a claim with no source — fix it in the draft, record the ruling, and go on to Step 8.
 
 ⛔ Never drop or rewrite: existing `Closes #N` / `Part of #N` / `**Related PRs:**` lines, checkboxes
 the author ticked by hand, embedded images, and any block a reviewer has already quoted.
@@ -259,7 +259,7 @@ malformed, fix it with one more update, then report. Print the final line as:
 | Case | Handling |
 |---|---|
 | No argument and the branch has no PR | STOP and say so. Do not create one — creating a PR is not this skill. |
-| The PR is merged or closed | Edit normally. The gate in Step 7 is the only approval needed. |
+| The PR is merged or closed | Edit normally. Step 7's pre-write check is all it needs. |
 | 0 commits returned by `git log` | Almost always the wrong branch is checked out. Re-fetch through the API before believing it. |
 | Commit bodies are empty | → Step 6. Warn, mark `<!-- TBD -->`, continue. Never ask, never read code. |
 | The stat is dominated by generated files | → S8. Say so in the body before the reviewer opens the diff. |

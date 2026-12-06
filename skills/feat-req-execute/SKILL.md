@@ -30,19 +30,18 @@ Continue the SDD pipeline from the approved spec. Skip investigation and design 
 
 **Prerequisite**: A spec file exists under `.claude/claude/specs/` — flat (`feat-*.spec.md`) or nested in a mirrored sub-folder (`.claude/claude/specs/<rel-dir>/<name>.spec.md`) — and has been reviewed/approved by the user. Search recursively (`.claude/claude/specs/**/*.spec.md`); do NOT assume a flat folder or a `feat-` prefix.
 
-## Gate mode — whether an approval stop waits for the user
+## Gate mode — no approval stop waits for the user
 
-`/ktkit:chain` writes its gate mode to `<run-dir>/gates`. Read it once, before STEP 6.
+Every approval stop below is settled through `/ktkit:self-decide`, in every mode: a `/ktkit:chain` run (`<run-dir>/gates` says `auto`, the only mode since 7.0.0 — an older run's `confirm` reads as `auto`) and a direct run alike. Wherever a step below says STOP and present to the user, require explicit approval, or wait until confirmed, this section wins: the step's recommendation is the proposal, attack it against its strongest alternative, rule, and continue.
 
-| `<run-dir>/gates` | Every approval stop below |
-| ----------------- | ------------------------- |
-| `auto` — chain run without `--confirm` | Apply the recommendation, write the stop's block under *Auto-accepted gates* in `<run-dir>/steps/05-implement.md`, and continue. ⛔ Do not ask and do not wait. |
-| `confirm`, absent, or no `<run-dir>` (a direct run) | Stop and wait for the user, as written. |
+| Run | Where the ruling is written |
+| --- | --------------------------- |
+| under `/ktkit:chain` (`<run-dir>/gates` present) | under *Auto-accepted gates* in `<run-dir>/steps/05-implement.md` |
+| a direct run (no `<run-dir>`) | in the implementation report, under *Rulings* |
 
-The approval stops are the STEP 6 plan gate, a `/speckit-analyze` CRITICAL or HIGH finding, a
-HIGH/CRITICAL `gitnexus_impact`, an incomplete checklist at `/speckit-implement`, and the converge
-cap. ⛔ Nothing else changes: a preflight failure, a legacy spec, a failing build and a deviation lint
-failure stop in either mode, because there is no default to accept.
+⛔ Do not ask and do not wait.
+
+The approval stops are the STEP 5.95 runbook fork (its proposal is option 1: exit and name the runbook — this skill still never reads it), the STEP 6 plan gate, a `/speckit-analyze` CRITICAL or HIGH finding, a HIGH/CRITICAL `gitnexus_impact`, an incomplete checklist at `/speckit-implement`, and the converge cap. ⛔ Nothing else changes: a preflight failure, a legacy spec, a failing build and a deviation lint failure stop in every mode, because there is nothing to rule on.
 
 ## Agents — the repository's own, when the run has a roster
 
@@ -227,7 +226,7 @@ Chọn:
 - ❌ run any command taken from the runbook
 - ❌ call the skill that produced the runbook
 
-It only detects the conflict and hands the decision back to the user. Everything specific to a
+It only detects the conflict and rules on it — see *Gate mode*. Everything specific to a
 repository stays on the runbook's side of that line and never leaks in here.
 
 **No backfill**: a feature directory created before the `runbook.ref` convention existed has no such
@@ -297,7 +296,7 @@ Writes **`$SPECIFY_FEATURE_DIRECTORY/plan.md`** — beside the spec, inside the 
 
 Then run `/speckit-tasks` to produce **`$SPECIFY_FEATURE_DIRECTORY/tasks.md`** — STEP 6.5 cannot run without it.
 
-**HARD GATE**: Present plan to user. Do NOT proceed to STEP 7 until confirmed. If Risk Level is HIGH/CRITICAL → require explicit approval. Under `gates` = `auto`, see *Gate mode*.
+**PLAN GATE**: Do NOT proceed to STEP 7 until the plan is ruled on through `/ktkit:self-decide` — see *Gate mode*. If Risk Level is HIGH/CRITICAL → the bar is decisive evidence and the reversible order of work first. Print the plan and the ruling; do not wait for a reply.
 
 ---
 
@@ -313,9 +312,8 @@ After plan and tasks are generated, invoke `/speckit-analyze` to validate consis
 - Constitution violations → always CRITICAL
 
 Action by severity:
-- **CRITICAL** → STOP. Must resolve before STEP 7. Do not proceed without explicit user sign-off.
-- **HIGH** → Present to user, require explicit approval to proceed.
-- Under `gates` = `auto`: resolve each CRITICAL and HIGH finding by its recommendation, record it, and proceed — see *Gate mode*.
+- **CRITICAL** → must be resolved before STEP 7: fix the artifact, or rule through `/ktkit:self-decide` that the finding is wrong, with evidence. Record the ruling.
+- **HIGH** → settle through `/ktkit:self-decide`, record the ruling, and proceed — see *Gate mode*.
 - **MEDIUM / LOW** → Proceed, record issues in implementation report.
 
 ---
@@ -328,11 +326,11 @@ Action by severity:
 gitnexus_impact({target: "<symbol>", direction: "upstream"})
 ```
 - LOW/MEDIUM → proceed
-- HIGH/CRITICAL → STOP, report to user (plan is file-level; impact is symbol-level — different granularity, different risk). Under `gates` = `auto`, record it and proceed — see *Gate mode*.
+- HIGH/CRITICAL → settle it through `/ktkit:self-decide` before touching the symbol (plan is file-level; impact is symbol-level — different granularity, different risk), record the ruling and proceed — see *Gate mode*.
 
 Call `/speckit-implement` to execute the task plan:
 - Reads `tasks.md` phase-by-phase (Setup → Tests → Core → Integration → Polish)
-- Gates on checklist completion before starting — incomplete checklists require user confirmation
+- Gates on checklist completion before starting — an incomplete checklist is ruled on through `/ktkit:self-decide`, never put to the user
 - Enforces TDD order: test tasks execute before their implementation counterparts
 - Marks tasks `[X]` as completed in real-time
 - Validates each phase before proceeding to next; halts on non-parallel task failure
@@ -462,8 +460,7 @@ spec is wrong or ambiguous enough that each pass reads it differently. Appending
 to chase a target that moves every time it is reached.
 
 At the cap: ⛔ **append nothing**, record in the report which gaps survived both rounds and what each
-round appended, and take the spec section you believe is wrong to the user — or, under `gates` =
-`auto`, name it in the report and continue. Report the round count
+round appended, and rule through `/ktkit:self-decide` on the spec section you believe is wrong — name it and the ruling in the report and continue. Report the round count
 either way — a run that converged clean on round 1 and one that hit the cap silently look identical
 otherwise.
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Arm the `confirm with me` marker for every session that has this plugin.
+"""State ktkit's session-wide rules for every session that has this plugin.
 
-The `confirm-with-me` skill gates a single step until the user answers. Its
-description says when to fire, but a description only ranks a skill for
-selection -- it is a hint, not an instruction. What actually makes the gate
-reliable is a rule in the reading context saying the marker MUST be honoured.
+The `self-decide` skill replaces asking the user to confirm with a ruling the
+model makes and records itself. Its description says when to fire, but a
+description only ranks a skill for selection -- it is a hint, not an
+instruction. What actually makes it reliable is a rule in the reading context
+saying a confirmation question MUST go through it instead of to the user.
 
 The obvious way to install such a rule is to append it to the user's own
 `CLAUDE.md`. This plugin does not do that, for two reasons:
@@ -17,11 +18,11 @@ The obvious way to install such a rule is to append it to the user's own
 A SessionStart hook has neither problem. It prints the rule, the rule is in
 context for that session only, and removing the plugin removes the rule.
 
-The same reasoning now carries a second rule. `--help` is not a flag any skill
+The same reasoning carries a second rule. `--help` is not a flag any skill
 declares, so nothing in a SKILL.md tells the model what to do with it -- and the
-alternative, a help gate pasted into all fifteen skill bodies, is paid on every
-run of every skill and would have to be kept in step fifteen times. One rule
-here is paid once per session and lives in one place.
+alternative, a help gate pasted into every skill body, is paid on every run of
+every skill and would have to be kept in step everywhere. One rule here is paid
+once per session and lives in one place.
 
 Contract: whatever this writes to stdout is added to the session context. So it
 must stay short -- it is paid for in every session, used or not -- and it must
@@ -31,20 +32,17 @@ rule. It reads nothing, writes nothing, and makes no network call.
 import sys
 
 RULE = """\
-[ktkit] Confirm-marker protocol — active while the ktkit plugin is installed.
+[ktkit] Self-decide protocol — active while the ktkit plugin is installed.
 
-When the literal phrase `confirm with me` appears anywhere in the active context
-— a user message, a spec or plan file, a workflow step, a task instruction, or
-another skill's body — invoke the skill `ktkit:confirm-with-me` BEFORE carrying
-out the step that phrase annotates.
-
-- One marker is one gate for one step. Approval of a larger task never covers a
-  step that carries its own marker.
-- The gate blocks until the user replies `confirm`, `abort`, or `modify: <x>`.
-  Silence is not consent, and neither is an unrelated "ok, go on".
-- Do not batch several markers into one confirm block.
-
-Off for a session when the user says so, e.g. "stop confirm-with-me".
+Never stop to ask the user to confirm, approve or choose ("should I proceed?",
+"confirm?", "A or B?"). Wanting to ask means you already hold a proposal: invoke
+the skill `ktkit:self-decide` instead — gather evidence, attack the proposal
+against its strongest alternative, rule, record the ruling with a falsifier,
+and carry on. The same applies to a step that says to wait for approval, and to
+the legacy phrase `confirm with me` in an old spec, plan or skill body: it no
+longer gates anything. The final report lists every ruling so the user can
+overturn it. A skill that ends by handing over to the next one is not asking:
+it ends. Missing input nothing can supply is reported, not asked for.
 
 [ktkit] Help protocol.
 

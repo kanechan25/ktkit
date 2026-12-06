@@ -1,6 +1,6 @@
 ---
 name: resolve-conflict-pr
-description: "Resolve the merge conflicts of an EXISTING pull request against its base branch and push the result back to the PR, without touching the branch you have checked out. Triggers '/ktkit:resolve-conflict-pr <#N|url>', 'PR này đang bị conflict, fix đi', 'merge dev vào PR này', 'resolve conflict cho PR', 'this PR has conflicts with its base'. Reads the PR's head and base from the forge, never from the local checkout. Works in a detached temporary worktree, merges the base into the head, explains why each hunk conflicts from the commits on both sides, and resolves it by taking one side, both, or a rewrite that keeps both intents. Proves with a script that no line either side added was lost, runs the repository's own verify command, then commits and pushes with a plain push. Stops to ask only when the two sides contradict each other's intent. Never rebases, never force-pushes, never creates a branch."
+description: "Resolve the merge conflicts of an EXISTING pull request against its base branch and push the result back to the PR, without touching the branch you have checked out. Triggers '/ktkit:resolve-conflict-pr <#N|url>', 'PR này đang bị conflict, fix đi', 'merge dev vào PR này', 'resolve conflict cho PR', 'this PR has conflicts with its base'. Reads the PR's head and base from the forge, never from the local checkout. Works in a detached temporary worktree, merges the base into the head, explains why each hunk conflicts from the commits on both sides, and resolves it by taking one side, both, or a rewrite that keeps both intents. Proves with a script that no line either side added was lost, runs the repository's own verify command, then commits and pushes with a plain push. Never stops to ask: when the two sides contradict each other's intent it rules per /ktkit:self-decide and records why. Never rebases, never force-pushes, never creates a branch."
 argument-hint: "<#N | url> [--report [<file.md>]] [--dry-run]"
 user-invocable: true
 ---
@@ -29,8 +29,7 @@ touched** — you can run it while standing on any branch, with uncommitted work
 4. **Never push past a red gate.** §Step 8's three gates all pass, or nothing is committed.
 5. **Never `git checkout --ours/--theirs` on a directory or on `.`** It silently discards the other
    side's clean merges in every file beneath it. Per file, only for the generated-file class.
-6. **The only question this skill asks is an intent conflict** (§Step 7) — plus, once per
-   repository ever, the verify command (§Step 8c). Everything else is decided and reported.
+6. **This skill asks nothing.** An intent conflict (§Step 7) and a missing verify command (§Step 8c) are ruled on per `/ktkit:self-decide`, like everything else, and reported.
 7. Commit messages are English.
 
 ## Arguments
@@ -138,11 +137,9 @@ Then read each hunk's three versions (ours / base / theirs) and give it **exactl
 A file deleted on one side and modified on the other (`DU`/`UD`) is **intent** unless the deleting
 side's commit says where the code moved — then it is **convergent**: apply the change at the new home.
 
-## Step 7 — Intent conflicts: the one question
+## Step 7 — Intent conflicts: rule, do not ask
 
-All of them, in **one** block, once: per hunk the file, both versions, the commit on each side and
-what each was for, and your recommendation. Wait for the answer. Apply it. **From here the run does
-not stop again** for anything but a red gate — the answer is the approval for commit and push.
+Per hunk: the file, both versions, the commit on each side and what each was for. Rule on each through `/ktkit:self-decide` — your recommendation is the proposal, the other side's intent is the alternative argued at its best, and the evidence is the commits, the PR and issue bodies, and which side the base branch's later history builds on. Print all the rulings in **one** block, apply them, and record each in the merge commit body. ⛔ Never wait for an answer. **The run does not stop** for anything but a red gate.
 
 ## Step 8 — Three gates, all green before commit
 
@@ -163,7 +160,7 @@ or every remaining `LOST` has one of those two reasons.
 
 **c. Still builds.** The command lives in
 `<repo-root>/.claude/claude/resolve-conflict-pr/verify.cmd` — one shell line per check, run from the
-worktree root. Missing → ask once, write the file, continue; `none` in the file → skip, and say so in
+worktree root. Missing → derive it from the repository (its `package.json` scripts, `Makefile`, CI workflow) per `/ktkit:self-decide`, write the file with the ruling as a comment, continue; `none` in the file → skip, and say so in
 the output. A fresh worktree has no installed dependencies, so the file must install them itself if
 the check needs them (`npm ci && npx tsc --noEmit`). A network failure inside the sandbox → retry
 outside it.

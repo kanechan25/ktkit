@@ -21,7 +21,7 @@ Most of the time you never type this. The other skills invoke it themselves — 
 | **T2** | One round of challenge on a disagreement, then move on. |
 | **T3** | An external fact, from an authoritative source. |
 | **T3.5** | Decide on the better-evidenced reading — **and write down what would prove it wrong**. |
-| **T4** | Ask. Last resort, and it must carry a recommendation and a default. |
+| **T4** | Rule through `/ktkit:self-decide` — never ask. Last resort, and the ruling carries its evidence, the rejected alternative and a falsifier. |
 
 ## The cases
 
@@ -38,7 +38,7 @@ Most of the time you never type this. The other skills invoke it themselves — 
 Three blocks, in this order:
 
 ```
-⛔ NEEDS A DECISION — silence accepts the default (max 3 rows)
+⛔ RULED WITHOUT YOU — already applied, overturn any row (max 3 rows)
 ✅ SETTLED WITHOUT YOU (T1/T2/T3) — read only, no answer needed
 🟡 ASSUMPTIONS TAKEN (T3.5) — each with the falsifier that would overturn it
 ```
@@ -51,8 +51,8 @@ Read the first block. The second exists so you can audit what was decided for yo
 | ------------ | --- |
 | Answer the second block | It is already settled and cited. Answering it re-opens closed work. |
 | Ignore the falsifier on a T3.5 assumption | The falsifier is what makes the assumption safe to have taken. |
-| Treat a T4 question as the skill failing | T4 means the tiers below were exhausted. That is the skill working. |
+| Treat a T4 ruling as the skill failing | T4 means the tiers below were exhausted. That is the skill working. |
 
 ## See also
 
-`/ktkit:help confirm-with-me` — the other stop: not an unknown, but an irreversible step.
+`/ktkit:help self-decide` — how a T4 ruling, or any decision you would otherwise be asked to confirm, is made.

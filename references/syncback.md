@@ -112,8 +112,7 @@ A change to what the specification **promises** does not:
 | ⛔ an API shape or schema changed | 🔴 **gate** |
 | ⛔ a requirement dropped | 🔴 **gate** |
 
-Somebody is integrating against those. Mark the row `--contract` and step 06 stops and goes through
-**`/ktkit:confirm-with-me`** before writing.
+Somebody is integrating against those. Mark the row `--contract` and step 06 settles it through **`/ktkit:self-decide`** before writing, and lists the ruling under *Auto-accepted gates*.
 
 ⛔ **"It could not be done" is not "it did not need doing."** That substitution, made silently, is
 how a requirement disappears without anyone deciding to drop it.

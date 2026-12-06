@@ -9,8 +9,7 @@ names. Japanese proper nouns that stay untranslated get an English gloss in pare
 /ktkit:translate-file <path/to/source-file>
 ```
 
-Source may be English or Japanese. It **confirms the exact source file and blocks** before translating
-anything, and it never edits the original.
+Source may be English or Japanese. It **announces the exact source file** and translates without waiting for a confirmation, and it never edits the original.
 
 ## The cases
 
@@ -21,7 +20,7 @@ anything, and it never edits the original.
 # a Japanese specification
 /ktkit:translate-file docs/spec/form-layout.md
 
-# a file whose path you are not sure of — it stops and asks rather than guessing
+# a file whose path you are not sure of — it rules from the conversation, and stops only if nothing points at one file
 /ktkit:translate-file export-pipeline.md
 ```
 
@@ -37,7 +36,7 @@ anything, and it never edits the original.
 | ------------ | --- |
 | Ask it to translate code or identifiers | It refuses by design. A translated identifier is a broken reference. |
 | Expect it to overwrite the source | Writing `<stem>_vi.<ext>` is the only mutation it makes. |
-| Skip the confirm gate | Translating the wrong file quietly produces a plausible, useless output. |
+| Skip reading the announced path | It is the only check left that the right file was picked; a wrong one costs one deleted output. |
 
 ## See also
 

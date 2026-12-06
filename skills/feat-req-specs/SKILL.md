@@ -175,7 +175,7 @@ Run for each known integration point from STEP 1.
 | Risk | Action |
 |---|---|
 | LOW / MEDIUM | Proceed |
-| **HIGH / CRITICAL** | **STOP — report to user, do not proceed without explicit approval** |
+| **HIGH / CRITICAL** | **Rule per `/ktkit:self-decide`** — narrow the design or proceed, with the evidence — record the ruling in the spec's risk section, and continue. ⛔ Never wait for approval. |
 
 ---
 
@@ -340,14 +340,7 @@ The `feat-` / `bug-` prefix used to keep a feature and a bug of the same name ap
 Before `mkdir`/write, check whether `.claude/claude/specs/<rel-dir>/<base>/spec.md` already exists:
 
 - **Does not exist** → proceed.
-- **Exists** → STOP and ask, do not guess:
-  ```
-  Spec đã tồn tại: .claude/claude/specs/<rel-dir>/<base>/spec.md
-  (u) update — ghi đè spec cũ, giữ nguyên checklists/
-  (n) new — đặt <base> khác, nhập tên
-  (a) abort
-  ```
-  Wait for the answer. On `u`, overwrite `spec.md` **only** — never delete or rewrite anything under `checklists/`.
+- **Exists** → do not ask; rule per `/ktkit:self-decide`. The input is the same requirement as the existing `spec.md` (same source file, same issue) ⇒ **update**: overwrite `spec.md` **only** — never delete or rewrite anything under `checklists/`. A different requirement collided on the name ⇒ **new**: derive another `<base>` from the input (`<base>-2`, `-3`, …). Print the ruling and the path written.
 
 #### Pin the feature directory — ⛔ **MANDATORY, right after `mkdir -p`**
 
