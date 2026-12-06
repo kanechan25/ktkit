@@ -1048,6 +1048,16 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.0.0 — every dispatch on its cell, and a second engine
+
+**Breaking.** `/ktkit:feat-req-execute` no longer writes the plan: `/ktkit:feat-req-plan` does (`/speckit-plan`, `/speckit-tasks`, `/speckit-analyze`), and chain step 04 runs it. Run directly, execute stops when `plan.md` or `tasks.md` is missing and names that skill.
+
+**Model and effort per cell.** Skills name a cell; `references/models.md` and `scripts/models.py` turn it into one model and one effort for profile 1 or 2. `/ktkit:config 2` switches every repository from the next prompt, `/ktkit:config 2 --repo` pins one; `--profile` on any skill applies to that invocation. `/ktkit:config selftest` dispatches once per cell and compares what really ran.
+
+**Three new hooks.** `model-gate.py` (PreToolUse `Agent|Task`) refuses a labelled dispatch that passes another model, effort or agent than its cell and the agent ladder decided; `model-record.py` (PostToolUse `Agent|Task`, SubagentStop) records what it really ran on; `profile-switch.py` (UserPromptExpansion, UserPromptSubmit) writes the switch and tells other sessions. Unlabelled dispatches are never touched.
+
+**Codex is off by default.** `--engine codex|auto` (or `/ktkit:config engine …`) lets `scripts/route.py` send eligible work to Codex under the role contracts in `codex/skills/`; Orca workers only with `--transport o`. New skills `/ktkit:delegate` and `/ktkit:codex-setup` (dry run unless `--apply`). Twenty-six skills in all.
+
 ### Upgrading to 7.1.0 — quota-handoff, for any session
 
 **New skill `/ktkit:quota-handoff`.** It tracks the subscription windows of the account a session is signed in to right now — read from the credential the session's own profile holds, so a session moved from one account to another with `/login` is tracked on whichever it is spending — pauses the work cleanly before a window fills, and carries on when the window resets or the session is signed in to an account with room. It needs neither prerequisite and runs only when typed.
