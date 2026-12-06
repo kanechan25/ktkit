@@ -164,6 +164,11 @@ def test_p4_help_is_never_blocked():
         rc, res = call("ktkit:help", home)
         check("P4 /ktkit:help runs with nothing installed",
               rc == 0 and res is None, (rc, res))
+        # Meant for any session, ktkit work or not: one stdlib script, no skill
+        # of either prerequisite behind it.
+        rc, res = call("ktkit:quota-handoff", home)
+        check("P4 /ktkit:quota-handoff runs with nothing installed",
+              rc == 0 and res is None, (rc, res))
     finally:
         shutil.rmtree(home, ignore_errors=True)
 

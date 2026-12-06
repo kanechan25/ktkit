@@ -2,7 +2,7 @@
 
 Claude Code skills for spec-driven development: from a feature request or a bug report, to a reviewed specification, to the change itself, to a record of what was done.
 
-Twenty-one skills, called with the plugin's namespace — `/ktkit:rca`, `/ktkit:docs-review`, and so on. `/ktkit:help` lists them; `/ktkit:<skill> --help` explains one:
+Twenty-two skills, called with the plugin's namespace — `/ktkit:rca`, `/ktkit:docs-review`, and so on. `/ktkit:help` lists them; `/ktkit:<skill> --help` explains one:
 
 | | Skill | What it is for |
 | - | ----- | -------------- |
@@ -22,6 +22,7 @@ Twenty-one skills, called with the plugin's namespace — `/ktkit:rca`, `/ktkit:
 | | [`spec-recon`](#spec-recon) | measure what documents only claim: code, artifacts, version control |
 | **Survive** | [`ccompact`](#supporting-skills) | checkpoint in-flight state before `/compact` eats it |
 | | [`ccontinue`](#supporting-skills) | resume from that checkpoint, with the file outranking the summary |
+| | [`quota-handoff`](#supporting-skills) | track the account this session is signed in to, pause before a window fills, carry on after the reset or a `/login` |
 | **Decide** | [`escalation-ladder`](#supporting-skills) | resolve an unknown from the repository before asking a human |
 | | [`self-decide`](#supporting-skills) | rule on a decision instead of asking you to confirm it |
 | **Verify** | [`probe`](#probe) | a live check in an isolated Chrome, evidence per step, then cleanup |
@@ -30,9 +31,9 @@ Twenty-one skills, called with the plugin's namespace — `/ktkit:rca`, `/ktkit:
 
 Three of them carry the heavy machinery. `chain` is the one you type: it routes a requirement into one of four lanes and runs the whole path, carrying a ledger between phases so nothing is settled twice. `docs-review` audits a document set with a team of agents that run concurrently and challenge each other's findings — every run ends with a review pass carried out in agents with their own context, not in the session that produced the work. `spec-recon` adds the axis a document reviewer cannot reach: it measures code, binary artifacts and version-control state, and hands each measurement back as a document the reviewers can read.
 
-**Three rules hold across all twenty-one.** They are worth reading once, because they are what make the skills composable rather than merely co-located.
+**Three rules hold across all twenty-two.** They are worth reading once, because they are what make the skills composable rather than merely co-located.
 
-- **One artifact root.** Everything is written under `<repo-root>/.claude/claude/`, in `prompts/` · `analyze/` · `specs/` · `pipeline/` · `implemented/` · `compacts/` · `resolve-conflict-pr/`. A repository that does not have it gets one. No skill probes for an alternative layout, asks you where to write, or writes anywhere outside `<repo-root>/.claude/` — `probe` is the one exception, because evidence of a live system belongs where you say — and creating a missing directory is the only filesystem change any of them makes on its own.
+- **One artifact root.** Everything is written under `<repo-root>/.claude/claude/`, in `prompts/` · `analyze/` · `specs/` · `pipeline/` · `implemented/` · `compacts/` · `quota/` · `resolve-conflict-pr/`. A repository that does not have it gets one. No skill probes for an alternative layout, asks you where to write, or writes anywhere outside `<repo-root>/.claude/` — `probe` is the one exception, because evidence of a live system belongs where you say — and creating a missing directory is the only filesystem change any of them makes on its own.
 - **A preflight before the first token.** Each skill probes exactly what it is about to use and stops, with the fix command, if something required is absent. A capability is proved with a real request, never with a tool's opinion of itself.
 - **speckit and superpowers are required, and a missing one stops the skill before it starts.** A `PreToolUse` hook checks them when a ktkit skill is invoked and refuses with the install command; the per-skill preflight then proves the same thing in-run. There is no flag that turns either into a warning. Nothing ever degrades on its own — delivering something else under the same name is worse than stopping.
 
@@ -188,7 +189,7 @@ Installing as a plugin is what registers the twenty agents and the MCP server. V
                   # MCP tools:     mcp__plugin_ktkit_sequential-thinking__sequentialthinking
 ```
 
-**What installing costs you, before you run anything.** One of the twenty-one skills uses sequential-thinking for its reasoning step, so the plugin ships that server itself in `.mcp.json` rather than asking you to install it — a hand-installed copy registers under a different tool name and the skills would not find it. The price is that its schema sits in **every** session that has `ktkit` installed, used or not: **~1.3k tokens**, measured with `/context`. For scale, all eighteen role prompts together are also ~1.3k. Worth knowing; not worth avoiding.
+**What installing costs you, before you run anything.** One of the twenty-two skills uses sequential-thinking for its reasoning step, so the plugin ships that server itself in `.mcp.json` rather than asking you to install it — a hand-installed copy registers under a different tool name and the skills would not find it. The price is that its schema sits in **every** session that has `ktkit` installed, used or not: **~1.3k tokens**, measured with `/context`. For scale, all eighteen role prompts together are also ~1.3k. Worth knowing; not worth avoiding.
 
 ### Option B — Manual (copy a skill)
 
@@ -957,9 +958,10 @@ Containers are only ever stopped, by the exact name in the ledger — never `rm`
 
 ## Supporting skills
 
-`chain`, `docs-review` and `spec-recon` above carry the heavy machinery, `probe` has its own section, and the lane phases are documented with the lane they belong to. The seven below are the rest: small, and used from inside a lane as often as directly.
+`chain`, `docs-review` and `spec-recon` above carry the heavy machinery, `probe` has its own section, and the lane phases are documented with the lane they belong to. The eight below are the rest: small, and used from inside a lane as often as directly.
 
 - **`ccompact` / `ccontinue`** — a long pipeline outlives its context window. `ccompact` writes the state that exists *only* in the conversation — decisions and the reasons for them, rejected options, half-finished work, traps already hit — to a durable file, then hard-stops and prints the exact `/compact` line to paste. `ccontinue` picks it up on the far side, compares the recorded branch and HEAD against reality, and reports every place the compaction summary and the file disagree. **The file always wins.** It never copies the spec into the checkpoint: intent is already on disk, and the whole point is to save what is not.
+- **`quota-handoff`** — for any session, ktkit work or not. It reads the subscription windows of the account the session is signed in to **right now** — from the credential the session's own profile holds, never from a cswap slot or an Orca profile name — so a session opened as one account and moved to a second and a third with `/login` is tracked on whichever one it is spending. Before a window fills it pauses cleanly: no new subagent, nothing reverted, a short checkpoint under `.claude/claude/quota/`, and a background watcher that wakes the session when the window resets or as soon as it is signed in to an account with room. Typed only, never invoked by the model on its own, and the bare call, `check`, `status` and `off` are answered by a hook without sending the prompt — no tokens spent. Tracking itself is hooks and the watcher; the model is involved only to write three lines when it pauses.
 - **`escalation-ladder`** — five tiers between "I do not know" and asking you. Search what is openable; challenge a disagreement once; look up an authoritative external fact; assume the better-evidenced reading **with a falsifier written down**; and only then ask, with a default already applied so that silence is a valid answer. A question that reaches you has failed four cheaper attempts first.
 - **`self-decide`** — fires whenever the work is about to ask you *"confirm?"*, *"should I proceed?"* or *"A or B?"*, and whenever an old spec or plan still carries the phrase `confirm with me`. Wanting to ask means a proposal already exists, so it attacks that proposal against its strongest alternative on evidence, rules, records the ruling with a falsifier, and carries on. Irreversible steps raise the bar — decisive evidence and the reversible variant first; without that, the one step is not run and is reported first. Nothing waits on you; the final report lists every ruling so you can overturn it.
 - **`pr-writeup`** — rewrites the title and description of a pull request that **already exists**, so it reads like an engineering write-up rather than a list of commits. It reads the full body of every commit on the PR and the changed-file stat, and ⛔ never the diff — not to verify, not to enrich, not for one hunk. Commits are grouped into work items, each written as Impact → Cause → Fix with a heading that states the symptom; the changed-file stat is used to warn when a generated file makes the diff look larger than the work. **The ceiling is the commit bodies**, by design: thin commits produce a thin body, marked `<!-- TBD -->` and said out loud, and no flag turns on a tier that reads code to compensate. It creates nothing, commits nothing, pushes nothing, comments nowhere and touches no issue — the single write it makes is the PR's title and body, behind a confirm gate, and `--out` removes even that. `/ktkit:create-pr` calls it, with `--apply`, when the PR it was asked for already exists. Its prose is English in every repository, because the forge is read in English.

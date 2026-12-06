@@ -17,9 +17,12 @@ directory, and answers one question -- may this skill start.
 
 Two scopes, because the two dependencies are not needed by the same skills:
 
-  superpowers   every ktkit skill except `help`. It is the execution discipline
-                the whole plugin defers to, and `help` is exempt because a gate
-                that hides the instructions for clearing it is a trap.
+  superpowers   every ktkit skill except `help` and `quota-handoff`. It is the
+                execution discipline the whole plugin defers to. `help` is
+                exempt because a gate that hides the instructions for clearing
+                it is a trap; `quota-handoff` because it runs one stdlib script,
+                defers to nothing, and is meant for sessions that are not doing
+                ktkit work at all.
   speckit       only the skills that preflight the `speckit` group. Listed in
                 SPECKIT_SKILLS and kept honest by
                 skills/chain/tests/test_prereq_gate.py, which reads the skill
@@ -65,7 +68,10 @@ SPECKIT_PROBE = ("speckit-specify", "speckit.specify")
 SPECKIT_SKILLS = ("chain", "cr-delta", "feat-req-specs", "feat-req-execute")
 
 # `help` prints the install commands. Gating it would hide the way out.
-EXEMPT = ("help",)
+# `quota-handoff` runs one stdlib script and calls no other skill, and it is the
+# one skill meant for any session at all -- including one that has neither
+# prerequisite and is not doing spec-driven work.
+EXEMPT = ("help", "quota-handoff")
 
 PREFIX = "ktkit:"
 
