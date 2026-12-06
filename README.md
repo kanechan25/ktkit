@@ -1033,6 +1033,12 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 7.0.0 — no skill asks you to confirm anything
+
+**Breaking.** `confirm-with-me` is removed, and so is `/ktkit:chain --confirm`. In their place, `self-decide`: wherever a skill used to stop for a confirmation, an approval or a choice, it now rules — evidence, the strongest alternative argued at its best, a ruling with a falsifier — records the ruling in its artifact, and carries on. The SessionStart hook (`hooks/session-rules.py`, was `confirm-marker.py`) states that protocol instead of the marker rule; a `confirm with me` left in an old spec or plan is treated as a decision to rule on, not a gate.
+
+What changed, by skill: `chain` rules on its step-00 questions, every gate, the contract-level deviation and the converge cap, and writes `auto` as the only gate mode; `feat-req-execute` rules on every approval stop in a direct run too; `escalation-ladder`'s T4 is a ruling, not a question, and its four "stop" cases now raise the evidence bar instead; `pr-writeup` writes after its pre-write check (`--apply` is a no-op); `probe` rules where evidence goes and cleans up its own ledger rows without asking; `ccompact --clear`, `ccontinue`, `rca`, `feat-req-specs`, `bug-fix-specs`, `resolve-conflict-pr`, `spec-recon` (no `--out`) and `translate-file` no longer wait for a reply. Hard stops — a failed preflight, missing input, an unsafe branch state — still stop and say why. The harness permission prompts and your repository's own hooks are untouched.
+
 ### Upgrading to 6.10.1 — quota reads the account the session is signed in to
 
 **Fix for `scripts/quota.py`** and everything that gates on it (`budget.py --quota-gate`, `/ktkit:chain`'s window watch). Under Orca, `cswap run` or any `CLAUDE_CONFIG_DIR`, it used to read the default profile's keychain item and so reported another account's percentage. It now reads the item Claude Code itself uses for that profile, re-reads the token on every call, and keys its cache by an account fingerprint, so a `/login` mid-session is seen by the next call. Output gains `account_fp`; with no token for the profile it reports `SKIP` instead of a cached figure.
