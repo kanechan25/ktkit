@@ -1,7 +1,7 @@
 <!-- group: Configure | order: 86 -->
 # ktkit:codex-setup — the role contracts as Codex skills, only when asked
 
-Shows what ktkit installed at the Codex side, and installs the six role contracts as Codex skills when you ask, so a brief handed to Codex can name its role instead of carrying the contract.
+Shows what ktkit installed at the Codex side, and installs the seven role contracts as Codex skills when you ask, so a brief handed to Codex can name its role instead of carrying the contract.
 
 ```
 /ktkit:codex-setup [status | l2 [--skills-dir <dir>] [--apply] | l1 [--source <path or owner/repo>] [--apply]]

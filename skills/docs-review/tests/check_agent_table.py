@@ -44,6 +44,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
 # words unnoticed while every other body sat under 800. Stating a budget is not
 # enforcing it.
 MAX_BODY_WORDS = 800
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from route import READER_AGENTS  # noqa: E402  the one list of agents that may run on Codex
 
 PROBED = {
     "Read, Grep, Glob": 6619,
@@ -137,6 +139,15 @@ def check_suite(name, spec, problems):
         if row.group(2) != model:
             problems.append("%s/%s model: file=%r table=%r"
                             % (name, role, model, row.group(2)))
+        # The Routable column says what route.py's READER_AGENTS says (8.1.0), row by row.
+        line = table[row.start():table.find("\n", row.start())]
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 6:
+            says = cells[5].startswith("yes")
+            is_reader = (prefix + role) in READER_AGENTS
+            if says != is_reader:
+                problems.append("%s/%s Routable: table=%r, route.py READER_AGENTS=%s"
+                                % (name, role, cells[5], is_reader))
 
         words = len(body.split())
         if words > MAX_BODY_WORDS:

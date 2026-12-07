@@ -136,6 +136,8 @@ Seven rules follow from that. They are rules, not preferences:
 
 Whichever mode runs — A, B, C critique, `--team off` and its blind reviewer, and the `--fix` checks — every agent this skill dispatches is registered first and carries its cell's pair, exactly as `references/review-team.md`, "Label every dispatch with its cell", says. Critique mode and the solo loop replace steps 2–4 and may never load that file at step 2, so read that one section before the first dispatch of any mode. The solo loop's reviewer is `docs-review-solo-reviewer` (`senior`); critique mode's `claims`, `verify` and `implication` and its `failure` reviewer, and the `evidence` check `--fix` runs after editing, take the cells in that section's list. After each wave, `cost_log.py render` records it.
 
+**Engine — only when the mode is not `claude`** (`models.py show`, the default since 8.1.0 is `auto`). In every mode that dispatches agents — A, B, C critique, `--team off`, the `--fix` checks — each wave's read-only agents marked "Routable" in `references/review-team.md` go through one `route.py plan` per wave (task ids `w<n>-<agent>-<slice>`) and may run on Codex as the `reader` role; the judges never do. It applies only when `codex` is on PATH. Follow references/models.md, "Wave routing": `claude` lines are dispatched exactly as above, `codex` lines through the lead's procedure with the dispatch block's `Return:` line replaced by the reader reply, at most 6 Codex lines at once, and where Codex's reply holds a file's content the lead writes that file. Everything else in this section is unchanged.
+
 ## Workflow (Mode A)
 
 ### 1. Inventory the sources

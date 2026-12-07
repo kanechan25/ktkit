@@ -1,6 +1,6 @@
 ---
 name: codex-setup
-description: "Show, and only on request install, ktkit's six role contracts as Codex skills, so a brief handed to Codex can name its role instead of embedding it. `/ktkit:codex-setup` prints what is installed at the Codex side; `l2` copies the contracts into ~/.agents/skills (or --skills-dir); `l1` adds this repository as a Codex marketplace and installs the ktkit Codex plugin. Every write is a dry run that prints exactly what and where until --apply. Never touches ~/.codex/skills."
+description: "Show, and only on request install, ktkit's seven role contracts as Codex skills, so a brief handed to Codex can name its role instead of embedding it. `/ktkit:codex-setup` prints what is installed at the Codex side; `l2` copies the contracts into ~/.agents/skills (or --skills-dir); `l1` adds this repository as a Codex marketplace and installs the ktkit Codex plugin. Every write is a dry run that prints exactly what and where until --apply. Never touches ~/.codex/skills."
 argument-hint: "[status | l2 [--skills-dir <dir>] [--apply] | l1 [--source <path or owner/repo>] [--apply]]"
 user-invocable: true
 allowed-tools: Bash
@@ -12,7 +12,7 @@ Codex never sees ktkit's skills. `scripts/route.py one` therefore embeds the rol
 
 | Layer | What it installs | How a brief names it |
 | ----- | ---------------- | -------------------- |
-| L2 | the six `codex/skills/ktkit-*` directories, copied into `~/.agents/skills/` with a `.ktkit-version` file each | `$ktkit-<role>` — `$<skill>` in a `codex exec` prompt injects the skill (probe N1) |
+| L2 | the seven `codex/skills/ktkit-*` directories, copied into `~/.agents/skills/` with a `.ktkit-version` file each | `$ktkit-<role>` — `$<skill>` in a `codex exec` prompt injects the skill (probe N1) |
 | L1 | this repository as a Codex marketplace (`.agents/plugins/marketplace.json`) and its plugin `ktkit` (`.codex-plugin/plugin.json` → `codex/skills/`) | Codex lists it as `ktkit:<skill>`; triggering it by that name is not measured yet, so briefs keep L0 |
 
 Run the command for the invocation and print its output **verbatim**:
@@ -34,7 +34,7 @@ After an install, `models.py doctor` (and `/ktkit:config`) reports the layer: `O
 | Argument | Default | Meaning |
 | -------- | ------- | ------- |
 | `status` | yes | What is installed: L2 copies and their version, the L1 plugin and whether it is enabled. Changes nothing. |
-| `l2` | — | Copy the six contracts into the skills folder. A dry run without `--apply`. |
+| `l2` | — | Copy the seven contracts into the skills folder. A dry run without `--apply`. |
 | `--skills-dir` | `~/.agents/skills` | Where `l2` copies to. |
 | `l1` | — | Add this repository as a Codex marketplace and install the `ktkit` Codex plugin. A dry run without `--apply`. |
 | `--source` | this repository | The marketplace source `l1` adds: a local path, or `owner/repo`. |

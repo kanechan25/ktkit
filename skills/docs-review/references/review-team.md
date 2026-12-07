@@ -454,20 +454,20 @@ fix instead of rewriting all eight.
 
 The `Model` column is what the agent file declares — the value used when a dispatch passes nothing. Every dispatch of a run passes its cell's pair instead (references/models.md, "Passing a cell's pair"), so the `Cell` column is what actually decides the model and effort.
 
-| Role | Agent | `tools` | Model | Cell (passed at the call) |
-| ---- | ----- | ------- | ----- | ------------------------- |
-| checklist | `ktkit:docs-review-checklist` | `Read, Write, Grep, Glob` | inherit | `middle.find` |
-| mapper | `ktkit:docs-review-mapper` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
-| requirement | `ktkit:docs-review-requirement` | `Read, Grep, Glob` | inherit | `middle.find` |
-| evidence | `ktkit:docs-review-evidence` | `Read, Grep, Glob` | sonnet | `middle.find` |
-| coverage | `ktkit:docs-review-coverage` | `Read, Grep, Glob` | sonnet | `middle.find` |
-| failure | `ktkit:docs-review-failure` | `Read, Grep, Glob` | opus | `senior` |
-| adjudicator | `ktkit:docs-review-adjudicator` | `Read, Grep, Glob` | opus | `senior` |
-| fix-safety | `ktkit:docs-review-fix-safety` | `Read, Grep, Glob` | opus | `senior` |
-| claims (Mode C) | `ktkit:docs-review-claims` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
-| verify (Mode C) | `ktkit:docs-review-verify` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
-| implication (Mode C) | `ktkit:docs-review-implication` | `Read, Grep, Glob` | opus | `senior` |
-| solo-reviewer (`--team off`) | `ktkit:docs-review-solo-reviewer` | `Read, Grep, Glob` | inherit | `senior` |
+| Role | Agent | `tools` | Model | Cell (passed at the call) | Routable (8.1.0) |
+| ---- | ----- | ------- | ----- | ------------------------- | ---------------- |
+| checklist | `ktkit:docs-review-checklist` | `Read, Write, Grep, Glob` | inherit | `middle.find` | yes — `reader` |
+| mapper | `ktkit:docs-review-mapper` | `Read, Write, Grep, Glob` | sonnet | `middle.find` | yes — `reader` |
+| requirement | `ktkit:docs-review-requirement` | `Read, Grep, Glob` | inherit | `middle.find` | yes — `reader` |
+| evidence | `ktkit:docs-review-evidence` | `Read, Grep, Glob` | sonnet | `middle.find` | yes — `reader` |
+| coverage | `ktkit:docs-review-coverage` | `Read, Grep, Glob` | sonnet | `middle.find` | yes — `reader` |
+| failure | `ktkit:docs-review-failure` | `Read, Grep, Glob` | opus | `senior` | no — Claude only |
+| adjudicator | `ktkit:docs-review-adjudicator` | `Read, Grep, Glob` | opus | `senior` | no — Claude only |
+| fix-safety | `ktkit:docs-review-fix-safety` | `Read, Grep, Glob` | opus | `senior` | no — Claude only |
+| claims (Mode C) | `ktkit:docs-review-claims` | `Read, Write, Grep, Glob` | sonnet | `middle.find` | yes — `reader` |
+| verify (Mode C) | `ktkit:docs-review-verify` | `Read, Write, Grep, Glob` | sonnet | `middle.find` | yes — `reader` |
+| implication (Mode C) | `ktkit:docs-review-implication` | `Read, Grep, Glob` | opus | `senior` | no — Claude only |
+| solo-reviewer (`--team off`) | `ktkit:docs-review-solo-reviewer` | `Read, Grep, Glob` | inherit | `senior` | no — Claude only |
 
 No role has `Bash`, `Edit`, `WebFetch`, MCP tools or `Skill`. Granting `Bash` **removes** `Grep` and
 `Glob` from an agent in this harness, which would silently blind the roles that live by search — so

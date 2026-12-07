@@ -97,8 +97,19 @@ def _last_in(data, cut):
         p = d.get("payload") if isinstance(d, dict) else None
         if isinstance(d, dict) and d.get("type") == "event_msg" and isinstance(p, dict) \
                 and p.get("type") == "token_count" and isinstance(p.get("rate_limits"), dict):
-            return p
+            return dict(p, _at=event_time(d.get("timestamp")))
     return None
+
+
+def event_time(stamp):
+    """Epoch seconds of a rollout line's `timestamp` (ISO 8601, `Z`), or None."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        import datetime
+        return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def number(v):
@@ -133,29 +144,39 @@ def read(explicit_home=None, now=None):
     files = rollouts(root)
     if not files:
         return dict(base, state="SKIP", reason="no rollout under %s/sessions" % root)
-    for path in files[:MAX_FILES]:
+    # The newest quota event wins by its own timestamp, not by which file was touched last: a file
+    # written to again can hold an older event than another file's newest one.
+    found = []
+    for i, path in enumerate(files[:MAX_FILES]):
         payload = last_token_count(path)
         if payload is None:
             continue
         rl = payload["rate_limits"]
-        ws = windows(rl)
-        if not ws:
-            continue
         reached = rl.get("rate_limit_reached_type") if isinstance(rl.get("rate_limit_reached_type"), str) else None
-        live = [w for w in ws if w["resets_at"] is not None and w["resets_at"] > now]   # at the reset it is history
-        if live:
-            top = max(live, key=lambda w: w["used_percent"])
-            return dict(base, state="OK", percent=top["used_percent"], window=top["name"],
-                        window_minutes=top["window_minutes"], resets_at=top["resets_at"], reached=reached,
-                        source=path, reason=None)
-        last = max(ws, key=lambda w: w["used_percent"])
-        why = ("every window reset by now (last reset %s); the reading is history" % last["resets_at"]
-               if last["resets_at"] is not None else "no window says when it resets; the reading cannot be dated")
-        return dict(base, state="STALE", source=path, reason=why, last_percent=last["used_percent"],
-                    last_resets_at=last["resets_at"], window=last["name"], window_minutes=last["window_minutes"])
-    return dict(base, state="SKIP", source=files[0],
-                reason="none of the %d newest rollouts holds a token_count with a usable window"
-                       % min(len(files), MAX_FILES))
+        if windows(rl) or reached:
+            at = payload.get("_at")
+            found.append(((at if at is not None else float("-inf")), -i, path, rl, reached))
+    if not found:
+        return dict(base, state="SKIP", source=files[0],
+                    reason="none of the %d newest rollouts holds a token_count with a usable window"
+                           % min(len(files), MAX_FILES))
+    _at, _i, path, rl, reached = max(found)
+    ws = windows(rl)
+    live = [w for w in ws if w["resets_at"] is not None and w["resets_at"] > now]   # at the reset it is history
+    if live:
+        top = max(live, key=lambda w: w["used_percent"])
+        return dict(base, state="OK", percent=top["used_percent"], window=top["name"],
+                    window_minutes=top["window_minutes"], resets_at=top["resets_at"], reached=reached,
+                    source=path, reason=None)
+    if reached:
+        # A limit marked reached with no live number is still a limit: report it full, never as history.
+        return dict(base, state="OK", percent=100.0, reached=reached, source=path,
+                    reason="limit reached (%s) with no live window number" % reached)
+    last = max(ws, key=lambda w: w["used_percent"])
+    why = ("every window reset by now (last reset %s); the reading is history" % last["resets_at"]
+           if last["resets_at"] is not None else "no window says when it resets; the reading cannot be dated")
+    return dict(base, state="STALE", source=path, reason=why, last_percent=last["used_percent"],
+                last_resets_at=last["resets_at"], window=last["name"], window_minutes=last["window_minutes"])
 
 
 def main(argv=None):

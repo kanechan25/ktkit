@@ -252,6 +252,8 @@ An agent finishing past twelve calls means its slice was cut too coarsely, and t
 unfinished, and a shallow answer is indistinguishable from a complete one — which is worse than the
 tokens it saved.
 
+**Engine — only when the mode is not `claude`** (`models.py show`, the default since 8.1.0 is `auto`) **and `codex` is on PATH.** It applies before the first dispatch of every wave this skill runs: the fleet of Step 2 (`state-extract`, `probe-artifact`, `probe-code`), the Phase 3 review waves (the reused `docs-review-*` readers) and `gap-design` after the arbiter. The agents marked "Routable" in `references/probe-contracts.md` go through one `route.py plan` per wave and may run on Codex as the `reader` role; `spec-recon-arbiter-impl`, `probe-runtime`, `probe-vcs` and every other judge never do. Follow references/models.md, "Wave routing": task ids `w<n>-<agent>-<slice>`, `claude` lines dispatched as below, `codex` lines through the lead's procedure with the dispatch block's `Return:` line replaced by the reader reply, at most 6 Codex lines at once, and where Codex's reply holds a file's content (`Write to:`) the lead writes that file. `--budget` counts the Codex calls' tokens too.
+
 ## 3. The lead does not read documents
 
 1. **Never read a document.** Dispatch mappers. This holds for six documents as much as for sixty.
@@ -300,6 +302,8 @@ observation, acted on, and had to be retracted mid-run.
 ## 5. Phase 3 — waves, and the arbitration that gates absence
 
 Each wave dispatches the reviewers in one message, plus the arbiter.
+
+Engine: when the mode is not `claude`, the routing set out at the end of Step 2 applies to every wave of this phase as well.
 
 ### ⭐ Before every dispatch: record what the agent is being sent
 

@@ -63,7 +63,8 @@ here runs a call):
 
 `fallback()` below is that table as code.
 
-Roles: worker, bulk-edit, reviewer, critic, resolver, translate.
+Roles: worker, bulk-edit, reviewer, critic, resolver, translate, reader (a wave agent of docs-review or
+spec-recon that only reads, its own agent file carried as the role file).
 
 Stdlib only, Python 3.9.
 """
@@ -90,7 +91,31 @@ ROLES = {
     "critic": ("senior", "read-only"),
     "resolver": ("junior.find", "read-only"),
     "translate": ("middle.write", "workspace-write"),
+    "reader": ("middle.find", "read-only"),
 }
+# The agents of the docs-review and spec-recon waves that only read and return rows with citations: one of them
+# may run on Codex as `reader`, its own agent file carried as the role file (8.1.0). Every judge on `senior`,
+# the runtime probe (a live system) and the forge probe (a token, the network) never leave Claude.
+READER_AGENTS = frozenset((
+    "docs-review-checklist", "docs-review-claims", "docs-review-coverage", "docs-review-evidence",
+    "docs-review-mapper", "docs-review-requirement", "docs-review-verify",
+    "spec-recon-probe-code", "spec-recon-probe-artifact", "spec-recon-state-extract", "spec-recon-gap-design",
+))
+# Every other agent this plugin ships stays on Claude whatever the task says (judges, live and forge probes,
+# the guard); escalation-resolver is the chain's own A02 resolver and keeps its resolver contract.
+PLUGIN_AGENTS = frozenset(os.path.splitext(n)[0] for n in os.listdir(os.path.join(ROOT, "agents"))
+                          if n.endswith(".md")) if os.path.isdir(os.path.join(ROOT, "agents")) else frozenset()
+CLAUDE_ONLY_AGENTS = PLUGIN_AGENTS - READER_AGENTS - {"escalation-resolver"}
+
+
+def reader_file(name):
+    """The plugin's own agent file of an allowed reader, or None."""
+    if name not in READER_AGENTS:
+        return None
+    path = os.path.realpath(os.path.join(ROOT, "agents", name + ".md"))
+    return path if path.startswith(os.path.realpath(ROOT) + os.sep) and os.path.isfile(path) else None
+
+
 SLOTS = ("files", "interfaces", "acceptance", "test", "verify")
 RULES = "rules: no commit, no push, no branch, no stash -- the lead commits; change nothing outside the brief"
 REPLY_LINE = "reply: exactly the format at the top of this brief, and nothing else"
@@ -116,6 +141,8 @@ EXTRA_QUESTIONS = re.compile(r"\AEXTRA-QUESTIONS:\s+\d+ more were passed; dispat
 BULLET = re.compile(r"\A[-*]\s+.*\S:\d+")   # a bullet line carries its own path:line
 FINDING = re.compile(r"\AFINDING:\s+(HIGH|MEDIUM|LOW)%s(%s)%s.+\Z" % (D, CITE, D))
 VERDICT = re.compile(r"\AVERDICT:\s+(?:APPROVE|CHANGES%s(\d+) findings)\Z" % D)
+READER_DONE = re.compile(r"\AREADER:\s+DONE%srows:\s+\d+\Z" % D)
+READER_BLOCKED = re.compile(r"\AREADER:\s+BLOCKED%smissing:\s+.+%s.+\Z" % (D, D))
 CRITIC = (re.compile(r"\AOBJECTION:\s+.+%s.+\Z" % D), re.compile(r"\AALTERNATIVE:\s+.+\Z"),
           re.compile(r"\AWRONG-IF:\s+.+\Z"), re.compile(r"\AVERDICT:\s+(?:UPHOLD|OVERTURN|UNDECIDED)\Z"))
 
@@ -209,6 +236,19 @@ def check(role, reply):
         return len(lines) == 4 and all(p.match(l) for p, l in zip(CRITIC, lines))
     if role == "resolver":
         return resolver_ok(lines)
+    if role == "reader":
+        # The role file's own output, then one closing line. BLOCKED is well-formed (and is not a result:
+        # `fallback` reruns it on Claude). DONE needs real output above it: with `rows: n` > 0 at least
+        # one line of it cites a `path:line` -- a reply that only counts what it wrote is not the output.
+        if any(READER_DONE.match(l) or READER_BLOCKED.match(l) for l in lines[:-1]):
+            return False
+        if READER_BLOCKED.match(lines[-1]):
+            return True
+        m = READER_DONE.match(lines[-1])
+        if not m or len(lines) < 2:
+            return False
+        rows = int(re.search(r"rows:\s+(\d+)", lines[-1]).group(1))
+        return rows == 0 or any(re.search(r"\S:\d+", l) for l in lines[:-1])
     if not REPLY[role].match(lines[0]):
         return False
     rest = lines[1:]
@@ -291,6 +331,15 @@ def cmd_one(a):
         if row.get("role_file") and not a.role_file:
             a.role_file = row["role_file"]
     brief = io.open(a.brief, encoding="utf-8").read()
+    if a.role == "reader":
+        if not a.role_file or not os.path.isfile(a.role_file):
+            print("NO-ROLE-FILE  a reader carries its agent file: --role-file agents/<agent>.md")
+            return 2
+        name = os.path.splitext(os.path.basename(a.role_file))[0]
+        if reader_file(name) is None or os.path.realpath(a.role_file) != reader_file(name):
+            print("NOT-A-READER  %s is not the plugin's own file of a reader that may leave Claude "
+                  "(references/models.md, \"Wave routing\")" % a.role_file)
+            return 2
     if a.role == "worker":
         gone = missing_slots(brief)
         if gone:
@@ -319,7 +368,14 @@ def cmd_one(a):
         body = CHECKPOINT.sub("", body).rstrip() + "\n"
         head.append("checkpoint: none -- no run directory; ignore any PAUSED reply")
     brief = brief.replace("${CLAUDE_PLUGIN_ROOT}", ROOT)
-    if a.role_file:
+    if a.role == "reader":
+        # L0 for the role too: the agent file's body travels in the brief, so Codex needs no Claude agent
+        role_text = io.open(a.role_file, encoding="utf-8").read()
+        if role_text.startswith("---\n"):
+            role_text = role_text.split("\n---\n", 1)[1]
+        body += "\n## Role file — %s\n\n%s\n" % (os.path.basename(a.role_file),
+                                                 role_text.replace("${CLAUDE_PLUGIN_ROOT}", ROOT).strip())
+    elif a.role_file:
         head.append("role file: %s -- read it; where it disagrees with the contract above, the contract's reply "
                     "format wins" % os.path.abspath(a.role_file))
     head += [RULES, REPLY_LINE]
@@ -372,10 +428,16 @@ def claude_reading():
         why = data.get("reason") if isinstance(data.get("reason"), str) else "quota.py status %s" % data.get("status")
         return dict(out, state="SKIP", reason=why)
     rows = data.get("limits") if isinstance(data.get("limits"), list) else []
-    active = [w for w in rows if isinstance(w, dict) and w.get("active") is True
-              and isinstance(w.get("percent"), (int, float)) and not isinstance(w.get("percent"), bool)]
+
+    def live(w):
+        # A window whose reset has passed (a cached payload can still say `active`) is history.
+        m = w.get("minutes")
+        return not (isinstance(m, (int, float)) and not isinstance(m, bool) and m <= 0)
+    numbered = [w for w in rows if isinstance(w, dict) and isinstance(w.get("percent"), (int, float))
+                and not isinstance(w.get("percent"), bool) and live(w)]
+    active = [w for w in numbered if w.get("active") is True] or numbered
     if not active:
-        return dict(out, state="SKIP", reason="no active row in quota.py --json")
+        return dict(out, state="SKIP", reason="no live row in quota.py --json")
     top = max(active, key=lambda w: w["percent"])
     out.update(kind=top.get("kind"), minutes=top.get("minutes"), resets_at=top.get("resets_at"))
     if status == "STALE":
@@ -535,6 +597,10 @@ def problems_of(fields):
         out.append("level `%s` is not junior, middle or senior" % fields["level"])
     if fields.get("engine") and fields["engine"] != "claude":
         out.append("engine `%s` -- a task may only be held on claude" % fields["engine"])
+    if fields.get("role") and fields["role"] not in ROLES:
+        out.append("role `%s` is not one of %s" % (fields["role"], ", ".join(sorted(ROLES))))
+    if fields.get("role") == "reader" and (fields.get("action") or "A08") != "A03":
+        out.append("role `reader` goes with action A03 (a read-only survey), not %s" % (fields.get("action") or "A08"))
     if fields.get("_bad_attempts"):
         out.append("attempts `%s` is neither `[]` nor a list of {key: value} items" % fields["_bad_attempts"])
     for i, att in enumerate(fields.get("attempts") or []):
@@ -593,6 +659,10 @@ def quota_state(reading, side, tight, wind_down, callable_=True):
         return "out", "Codex rate limit reached (%s)" % r.get("reached")
     if r.get("state") != "OK" or not number:
         return "unknown", "Codex reading %s" % (r.get("state") or "SKIP")
+    # The reading is the higher of the live windows (the 5-hour one and the weekly one): either near its
+    # limit sends everything back to Claude, the same wind-down line Claude has.
+    if pct >= wind_down:
+        return "out", "Codex at %s%% of its %s window" % (pct, r.get("window") or "current")
     return ("tight" if pct >= tight else "ok"), None
 
 
@@ -836,6 +906,8 @@ def decide(tid, fields, o):
     action = fields.get("action") or "A08"
     fields = dict(fields, _id=tid)
     out = {"task": tid, "action": action, "group": o["group"]}
+    if fields.get("role") == "reader":
+        out["role"] = "reader"
     bad = problems_of(fields)
     if bad:
         return dict(out, klass=None, engine="invalid", reason="; ".join(bad))
@@ -861,7 +933,24 @@ def decide(tid, fields, o):
     agent, source = fields.get("agent") or "general-purpose", fields.get("agent_source") or "default"
     strength = fields.get("agent_strength") or ("strong" if source in ("auto", "lead") else None)
     claude = dict(agent=agent, agent_source=source)
+    out.update(claude_agent=agent, claude_agent_source=source)   # what a rerun on Claude dispatches
     last = here[-1] if here else None
+    name = agent.split(":", 1)[-1]
+    if name in CLAUDE_ONLY_AGENTS:
+        # By identity, with or without `role:` -- a judge, a live or forge probe never leaves Claude.
+        return dict(out, engine="claude", reason="`%s` stays on Claude (references/models.md, \"Wave routing\")"
+                    % agent, locked=True, **claude)
+    if fields.get("role") == "reader" or name in READER_AGENTS:
+        canon = reader_file(name)
+        if canon is None:
+            return dict(out, engine="claude", reason="`%s` is not a reader that may leave Claude" % agent,
+                        locked=True, **claude)
+        given = fields.get("role_file")
+        if given and os.path.realpath(given if os.path.isabs(given) else os.path.join(ROOT, given)) != canon:
+            return dict(out, engine="claude", reason="role_file `%s` is not the plugin's own %s.md" % (given, name),
+                        locked=True, **claude)
+        out["role_file"] = canon
+        out["role"] = "reader"
     # 1. mode claude, a task the lead holds on claude, Codex not callable or out
     if o["mode"] == "claude":
         return dict(out, engine="claude", reason="mode claude", locked=True, **claude)
@@ -944,6 +1033,12 @@ def decide(tid, fields, o):
     if klass == "spill":
         if o["xs"] == "ok" and (o["mode"] == "codex" or o["cs"] == "tight"):
             return dict(out, engine="codex", reason="spill: Codex ok and %s" % ("mode codex" if o["mode"] == "codex" else "Claude tight"))
+        # auto, both ok: a read-only spill goes to Codex when its pressure is lower by more than the margin,
+        # the same rule a share task follows -- the lookups are where most dispatches are.
+        if action in READ_ONLY and o["mode"] == "auto" and o["xs"] == "ok" and o["cs"] == "ok" and o["cpct"] is not None \
+                and o["xpct"] is not None and o["cpct"] - o["xpct"] >= o["margin"]:
+            return dict(out, engine="codex", reason="spill: both ok, Codex lower by %s points (Claude %s%%, Codex %s%%)"
+                        % (o["cpct"] - o["xpct"], o["cpct"], o["xpct"]))
         return dict(out, engine="claude", reason="spill stays home: Claude %s, Codex %s" % (o["cs"], o["xs"]), **claude)
     engine, why = share_engine(o["mode"], o["cs"], o["xs"], o["cpct"], o["xpct"], o["margin"], o["prev"])
     return dict(out, engine=engine, reason=why, **(claude if engine == "claude" else {}))
@@ -972,6 +1067,7 @@ def finish(row, o):
     eng = row.get("engine")
     if eng not in ("claude", "codex"):
         return row
+    claude_cell = row["cell"]
     try:
         r = o["ctx"].resolve(row["cell"], eng)
     except KeyError:
@@ -982,15 +1078,24 @@ def finish(row, o):
                attempt=o["attempt"](row["task"]))
     row["read_only"] = row["action"] in READ_ONLY
     if eng == "claude":
+        row.pop("claude_agent", None)
+        row.pop("claude_agent_source", None)
         row["transport"] = "agent"
+        if row.pop("role", None) == "reader":
+            row.pop("role_file", None)          # the Claude line dispatches the agent itself
         return row
+    # What a rerun on Claude registers: the task's own Claude cell and agent, never the Codex cell this
+    # line maps to (a reader on `middle.find` would otherwise come back as `middle.write`).
+    row["claude_cell"] = claude_cell
     row.pop("agent", None)
     row.pop("agent_source", None)
-    role = ACTION_ROLE.get(row["action"], "worker")
-    read_only = row["read_only"]
+    role = row.get("role") or ACTION_ROLE.get(row["action"], "worker")
+    read_only = row["read_only"] or ROLES[role][1] == "read-only"
+    row["read_only"] = read_only
     stem = os.path.join(o["base"], "codex-%s-a%s" % (row["task"], row["attempt"]))
     row.update(role=role, key="%s-a%s" % (row["task"], row["attempt"]), last=stem + ".last", stream=stem + ".jsonl")
-    row.update(transport="x", run="foreground" if read_only else "background",
+    # a reader runs beside the rest of its wave; other read-only work is short and runs in the foreground
+    row.update(transport="x", run="background" if role == "reader" or not read_only else "foreground",
                sandbox="read-only" if read_only else "workspace-write",
                argv=models.codex_argv(r["model"], r["effort"], o["ctx"].repo, row["last"],
                                       "read-only" if read_only else "workspace-write"))
@@ -1093,8 +1198,12 @@ def cmd_plan(a):
         c = snap.get("claude") if isinstance(snap.get("claude"), dict) else {"state": "SKIP", "reason": why}
         q = snap.get("codex") if isinstance(snap.get("codex"), dict) else {"state": "SKIP", "reason": why}
     else:
-        c, q = claude_reading(), codex_quota.read()
+        c, q = None, None
     ok, why_callable = codex_callable(a.codex_callable, ctx.repo, a.base)
+    if c is None:
+        # Availability first: with no callable Codex its quota is never read, and nothing below leaves Claude.
+        c = claude_reading()
+        q = codex_quota.read() if ok else {"state": "SKIP", "reason": "Codex not callable: %s" % why_callable}
     cs, cnote = quota_state(c, "claude", a.tight, a.wind_down)
     xs, xnote = quota_state(q, "codex", a.tight, a.wind_down, ok)
     if not ok:
@@ -1121,7 +1230,8 @@ def cmd_plan(a):
     pending = [t for t in group if t not in probed]
     rows = [decide(t, tasks[t], o) for t in pending]
     probe = None if after_probe else pick_probe(rows, tasks)
-    if unrun:
+    if unrun and not a.after_probe:
+        # `--after-probe` says the probe has run (the lead recorded it even when it fell back): never again.
         again = next((r for r in rows if r["task"] == unrun[-1]), None)
         if again is not None and again.get("engine") == "probe-candidate":
             again.update(engine="probe-candidate")
@@ -1140,6 +1250,8 @@ def cmd_plan(a):
                     " after the probe" if after_probe else ", no probe candidate"))
     if probe is not None:
         for r in rows:
+            # Pinned lines wait too (D81): the plan after the probe dispatches them once, so a lead that plans
+            # again never dispatches the same judge twice. `--after-probe` makes that second plan final.
             if r is not probe and r.get("engine") in ("claude", "codex"):
                 r.update(hold=True, held_engine=r["engine"], engine="hold",
                          reason="waiting for the probe of %s; plan this group again once it has run" % probe["task"])
@@ -1184,18 +1296,41 @@ def cmd_plan(a):
     return 0
 
 
+def stream_errors(path):
+    """The `error` / `turn.failed` messages of a `codex exec --json` stream, joined, or ""."""
+    out = []
+    try:
+        for line in io.open(path, encoding="utf-8", errors="replace"):
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("type") in ("error", "turn.failed"):
+                out.append(json.dumps(ev))
+    except (OSError, TypeError):
+        return ""
+    return "\n".join(out)
+
+
 def cmd_fallback(a):
     try:
         stderr = io.open(a.stderr_file, encoding="utf-8", errors="replace").read() if a.stderr_file else ""
     except OSError:
         stderr = ""                         # unreadable stderr is missing evidence; exit and reply still decide
+    decided = decision_of(a.base, a.task) if a.base else None
+    # A quota refusal may be written only to the JSON stream: read it too, so the lock is set either way.
+    stream = a.stream_file or (decided or {}).get("stream")
+    stderr = "\n".join(s for s in (stderr, stream_errors(stream) if stream else "") if s)
     reply = None
     if a.reply_file and os.path.isfile(a.reply_file):
         reply = io.open(a.reply_file, encoding="utf-8", errors="replace").read()
     role = a.role
-    read_only = a.read_only or role in ("reviewer", "critic", "resolver")
+    read_only = a.read_only or role in ("reviewer", "critic", "resolver", "reader")
     verdict = None
-    if reply is not None and role and check(role, reply):
+    if QUOTA_ERROR.search(stderr or ""):
+        # A quota signal outranks any reply: the call is refused and Codex is `out` for later groups.
+        verdict = {"engine": "claude", "fallback_from": "codex", "reason": "quota", "escalation": False}
+    elif reply is not None and role and check(role, reply):
         first = next((l.strip() for l in reply.splitlines() if l.strip()), "")
         paused_id = re.match(r"\APAUSED:\s+(\S+)", first)
         if paused_id and paused_id.group(1) != a.task:
@@ -1203,6 +1338,11 @@ def cmd_fallback(a):
                        "reason": "PAUSED names task %s, not %s -- not this dispatch's reply" % (paused_id.group(1), a.task)}
         elif paused_id:
             verdict = {"engine": "codex", "reason": "paused at a checkpoint -- resume, do not rerun", "paused": True}
+        elif role == "reader" and READER_BLOCKED.match(
+                [l.strip() for l in reply.splitlines() if l.strip()][-1]):
+            # Well-formed, but no result: the agent itself reruns once on Claude with what the reader lacked.
+            verdict = {"engine": "claude", "fallback_from": "codex", "escalation": False,
+                       "reason": "reader blocked: %s" % [l.strip() for l in reply.splitlines() if l.strip()][-1]}
         elif a.exit == 0 and read_only:
             verdict = {"engine": "codex", "reason": "a valid read-only verdict -- the result stands"}
     elif a.exit == 0 and role and a.reply_file:
@@ -1212,6 +1352,10 @@ def cmd_fallback(a):
     if verdict is None:
         verdict = fallback(a.exit, stderr, diff=not a.no_diff, editing=not read_only) or {
             "engine": "codex", "reason": "the result stands"}
+    if verdict.get("engine") == "claude" and decided:
+        # The rerun registers the task's own Claude cell and agent (dispatch_log.py --cell / --agent-type).
+        verdict.update({k: decided[k] for k in ("claude_cell", "claude_agent", "claude_agent_source")
+                        if decided.get(k)})
     row = {"kind": "fallback", "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "epoch": time.time(), "task": a.task,
            "group": a.group, "attempt": a.attempt, "key": a.key, "exit": a.exit, "role": role, "decision": verdict,
            "counts_as_fail": False}
@@ -1356,6 +1500,8 @@ def main(argv=None):
     fb.add_argument("--task", required=True)
     fb.add_argument("--exit", type=int, required=True)
     fb.add_argument("--stderr-file", default=None)
+    fb.add_argument("--stream-file", default=None,
+                    help="the call's --json stream; default the decision's `stream` -- read for quota errors")
     fb.add_argument("--no-diff", action="store_true", help="the call produced no diff")
     fb.add_argument("--read-only", action="store_true", help="a read-only role: no diff is expected")
     fb.add_argument("--role", default=None, choices=sorted(ROLES), help="the role contract the call ran under")

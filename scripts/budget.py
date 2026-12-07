@@ -94,8 +94,31 @@ QUOTA = os.path.join(PLUGIN_ROOT, "scripts", "quota.py")
 LEDGER = "budget.jsonl"
 
 
+def codex_tokens(base):
+    """Tokens of the Codex calls recorded in cost.jsonl (`kind: dispatch`, `engine: codex`), the latest row
+    per key -- a superseding row replaces, never adds."""
+    p = os.path.join(base, "cost.jsonl")
+    latest = {}
+    if not os.path.isfile(p):
+        return 0
+    for line in io.open(p, encoding="utf-8", errors="replace"):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("kind") == "dispatch" and d.get("engine") == "codex":
+            latest[d.get("key")] = d
+    total = 0
+    for d in latest.values():
+        u = d.get("codex_usage") if isinstance(d.get("codex_usage"), dict) else {}
+        if isinstance(u.get("total_tokens"), int):
+            total += u["total_tokens"]
+    return total
+
+
 def read_cost(base):
-    """(total_tokens, agents, reported, missing) from cost.jsonl."""
+    """(total_tokens, agents, reported, missing) from cost.jsonl -- the Claude agents' rows. The Codex calls
+    are added by the caller from `codex_tokens`, labelled apart."""
     p = os.path.join(base, "cost.jsonl")
     total = agents = reported = missing = 0
     if not os.path.isfile(p):
@@ -231,6 +254,9 @@ def main(argv=None):
         return 2
 
     spent, agents, reported, missing = read_cost(a.base)
+    # The run's ceiling covers every measured token, Codex calls included (counted once, shown apart).
+    codex = codex_tokens(a.base)
+    spent += codex
     pct, headroom, resets, note = quota_percent()
     rows = ledger(a.base)
     prev = last_step(rows)
@@ -293,7 +319,7 @@ def main(argv=None):
            "remaining": max(int(remaining), 0), "agents": agents,
            "agents_missing_usage": missing, "step_tokens": int(step_tokens),
            "estimate_used": int(estimate), "estimate_from": stale,
-           "window_percent": pct, "window_headroom": headroom,
+           "codex_tokens": codex, "window_percent": pct, "window_headroom": headroom,
            "tokens_per_window_percent": int(per_pct) if per_pct else None,
            "rate_from_step": from_step,
            "window_allows_about": int(affordable) if affordable else None,
@@ -309,8 +335,8 @@ def main(argv=None):
             f = min(int(20.0 * spent / a.budget), 20)
             bar = "  [%s%s]" % ("#" * f, "." * (20 - f))
         print("%s  after %s" % (verdict, a.step))
-        print("  budget   %s / %s tokens%s   [measured: cost.jsonl, %d agents]"
-              % (n(spent), n(a.budget), bar, agents))
+        print("  budget   %s / %s tokens%s   [measured: cost.jsonl, %d agents%s]"
+              % (n(spent), n(a.budget), bar, agents, ", Codex %s" % n(codex) if codex else ""))
         if step_tokens:
             print("  last step %s tokens%s"
                   % (n(step_tokens),

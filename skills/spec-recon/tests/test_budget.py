@@ -464,6 +464,17 @@ def test_b9_a_reachable_ceiling_still_passes():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_b10_codex_calls_count_against_the_ceiling():
+    with Run() as r:
+        r.spend("m1,C,60,40,1,1")
+        with io.open(os.path.join(r.d, "cost.jsonl"), "a", encoding="utf-8") as fh:
+            for at, tot in (("t1", 900), ("t2", 1200)):     # the same key twice: the later row supersedes
+                fh.write(json.dumps({"kind": "dispatch", "engine": "codex", "key": "w1-mapper-a1", "at": at,
+                                     "codex_usage": {"total_tokens": tot}}) + "\n")
+        rc, out = r.gate("w1", budget=1000)
+        check("B10 a Codex call's tokens count once against the run's ceiling", rc == 1 and "Codex 1,200" in out, out[:300])
+
+
 def main():
     for fn in sorted(
             (v for k, v in globals().items() if k.startswith("test_")),

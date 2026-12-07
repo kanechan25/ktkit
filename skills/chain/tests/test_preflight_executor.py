@@ -8,10 +8,12 @@ any task is handed to Codex. A `codex` stub on PATH stands in for the real one.
   E2  a stub that writes no reply is SKIP, naming the contract
   E3  a stub whose stream has no `thread.started` event is SKIP, naming the thread id
   E4  a stub that exits non-zero is SKIP with its message -- never FAIL
+  E5  Codex quota at the wind-down line is SKIP before the model call
 
 Run:  python3 skills/chain/tests/test_preflight_executor.py
 """
 import io
+import json
 import os
 import shutil
 import stat
@@ -53,7 +55,7 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
-def run(tmp, mode):
+def run(tmp, mode, codex_home=None):
     bindir = os.path.join(tmp, "bin-" + mode)
     os.makedirs(bindir)
     stub = os.path.join(bindir, "codex")
@@ -65,6 +67,7 @@ def run(tmp, mode):
     env = {k: v for k, v in os.environ.items() if k not in DROP}
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     env["CLAUDE_CONFIG_DIR"] = os.path.join(tmp, "config")
+    env["CODEX_HOME"] = codex_home or os.path.join(tmp, "codex-home-empty")
     p = subprocess.run([sys.executable, PREFLIGHT, "--groups", "executor", "--repo", repo, "--out", out],
                        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
     return p.returncode, p.stdout + p.stderr
@@ -82,6 +85,14 @@ def main():
         check("E3 no thread.started is SKIP", "SKIP" in out and "thread_id" in out and rc == 0, out[-400:])
         rc, out = run(tmp, "fail")
         check("E4 a failing codex is SKIP, never FAIL", "SKIP" in out and "FAIL " not in out and rc == 0, out[-400:])
+        home = os.path.join(tmp, "codex-home-full")
+        day = os.path.join(home, "sessions", "2026", "12", "07")
+        os.makedirs(day)
+        io.open(os.path.join(day, "rollout-x.jsonl"), "w").write(json.dumps({"type": "event_msg", "payload": {
+            "type": "token_count", "rate_limits": {"primary": {"used_percent": 97.0, "window_minutes": 300,
+                                                               "resets_at": 4102444800}}}}) + "\n")
+        rc, out = run(tmp, "ok2", codex_home=home)
+        check("E5 Codex at 97% is SKIP before any model call", "SKIP" in out and "no call made" in out, out[-400:])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print()

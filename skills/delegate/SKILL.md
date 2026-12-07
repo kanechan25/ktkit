@@ -10,7 +10,7 @@ allowed-tools: Bash, Read, Agent
 
 A chain run routes each task of step 05 through `scripts/route.py`. This skill gives one brief the same treatment on its own: the person, or another skill, has a brief that is already closed — the chain's five brief slots for a worker (`/ktkit:help chain`), one question and its readable paths for a resolver — and wants it done by whichever engine should do it now.
 
-With the engine mode `claude` (the default) the router keeps the task on Claude, so this is a labelled Agent dispatch on the task's cell. The mode comes from `--engine`, else the switch (`/ktkit:config engine`).
+With the engine mode `claude` (`auto` is the default since 8.1.0) the router keeps the task on Claude, so this is a labelled Agent dispatch on the task's cell. The mode comes from `--engine`, else the switch (`/ktkit:config engine`).
 
 ## Steps
 

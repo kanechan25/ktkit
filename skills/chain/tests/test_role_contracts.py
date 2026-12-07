@@ -6,7 +6,7 @@ A Codex call never loads ktkit's skills, so its role travels inside the brief
 resolver reply that `agents.py check-reply` would refuse -- would turn a
 working answer into UNPARSEABLE, silently.
 
-  RC1  six contracts under codex/skills/, each under 60 lines, frontmatter name = directory, a description
+  RC1  seven contracts under codex/skills/, each under 60 lines, frontmatter name = directory, a description
   RC2  the reply format comes before the rules in every contract
   RC3  one source: the resolver's three lines are agents/escalation-resolver.md's, byte for byte, and
        the worker's checkpoint rules are skills/chain/references/execution.md's

@@ -33,7 +33,7 @@ Which model and effort each cell of work runs on, in one table, and one command 
 | `1` / `2` | — | Flip the switch for every repository not pinned. |
 | `--repo` | off | Pin this repository instead of flipping the switch. |
 | `--repo unset` | — | Remove the pin. |
-| `engine <mode>` | `claude` | Which engine a run may route work to: `claude`, `codex`, `auto`. With `--repo`, this repository only; `engine --repo unset` removes that pin. |
+| `engine <mode>` | `auto` | Which engine a run may route work to: `claude`, `codex`, `auto`. With `--repo`, this repository only; `engine --repo unset` removes that pin. |
 | `selftest` | — | One dispatch per Claude cell, observed pair against the table (~50k tokens each). |
 
 `--profile 1|2` and `--engine <mode>` on any ktkit skill set the table or the engine mode for that one invocation without touching the switch.

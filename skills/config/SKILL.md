@@ -47,7 +47,7 @@ Dispatch the six in one message. When all have returned, run `python3 "${CLAUDE_
 | `1` / `2` | — | Flip the switch: every repository not pinned, every session, from its next prompt. |
 | `--repo` | off | With `1` or `2`: pin this repository instead of flipping the switch. Written to `.claude/claude/models.yml`, never committed by ktkit. |
 | `--repo unset` | — | Remove this repository's pin; it follows the switch again. |
-| `engine <claude\|codex\|auto>` | `claude` | Which engine a run may route work to. `claude` routes nothing; `codex` sends work both engines can do to Codex while its quota is ok; `auto` weighs both quota readings (`scripts/route.py`). With `--repo`: pin this repository; `engine --repo unset` removes the pin. Same precedence as the profile: `--engine` > `KTKIT_ENGINE` > repository > switch > the `model_engine` option > `claude`. |
+| `engine <claude\|codex\|auto>` | `auto` | Which engine a run may route work to. `claude` routes nothing; `codex` sends work both engines can do to Codex while its quota is ok; `auto` weighs both quota readings (`scripts/route.py`). With `--repo`: pin this repository; `engine --repo unset` removes the pin. Same precedence as the profile: `--engine` > `KTKIT_ENGINE` > repository > switch > the `model_engine` option > `claude`. |
 | `selftest` | — | Dispatch once per Claude cell and compare the model and effort each really ran on with the table. About 50,000 tokens per cell. |
 
 ## What a switch reaches

@@ -61,8 +61,9 @@ Every command also takes `--data <dir>` and `--install-profile <1|2>`.
 The engine mode -- which engine a run may route work to -- follows the same
 ladder as the profile, on its own axis: `--engine` > env `KTKIT_ENGINE` >
 `engine:` in models.yml > the switch's `engine` key > the `model_engine` option
-> `claude`. `claude` routes nothing; `codex` and `auto` let scripts/route.py
-send work both engines can do to Codex.
+> `auto` (since 8.1.0). `claude` routes nothing; `codex` and `auto` let
+scripts/route.py send work both engines can do to Codex, and with no callable
+Codex everything stays on Claude.
 
 `resolve --agent-type` also prints the `pass:` line for that agent -- the line
 `dispatch_log.py` prints inside a run, from the same code (R18).
@@ -465,7 +466,11 @@ def parse_engine(value):
 
 
 def pick_engine(flag, repo_engine, problems, user=None, install=None):
-    """(engine mode, source): flag > env KTKIT_ENGINE > repo > user switch > install option > claude."""
+    """(engine mode, source): flag > env KTKIT_ENGINE > repo > user switch > install option > auto.
+
+    The default is `auto` since 8.1.0: work both engines can do goes to the side with less quota
+    pressure, and Codex not installed or not callable keeps everything on Claude (route.py).
+    """
     candidates = [("flag", flag), ("env", os.environ.get("KTKIT_ENGINE")), ("repo", repo_engine),
                   ("user", user), ("install", install)]
     for source, value in candidates:
@@ -476,7 +481,7 @@ def pick_engine(flag, repo_engine, problems, user=None, install=None):
             problems.append("engine from %s is `%s` -- not one of %s, ignored" % (source, value, ", ".join(ENGINE_MODES)))
             continue
         return e, source
-    return "claude", "default"
+    return "auto", "default"
 
 
 def read_user_engine(data):

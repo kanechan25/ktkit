@@ -638,6 +638,15 @@ def _check_executor(repo, out_dir):
     if not have("codex"):
         return [Result("SKIP", "codex executor", "codex not on PATH -- every task stays on engine claude")]
     try:
+        import codex_quota
+        q = codex_quota.read()
+    except Exception:                                            # noqa: BLE001
+        q = {}
+    if q.get("reached") or (isinstance(q.get("percent"), (int, float)) and q["percent"] >= 96):
+        # The model call is spent only when Codex could take work: a limit reached or near it is `out` anyway.
+        return [Result("SKIP", "codex executor", "Codex quota %s (%s) -- out; no call made, engine claude"
+                       % (q.get("reached") or "%s%%" % q.get("percent"), q.get("source") or "rollout"))]
+    try:
         import models
         import route
         r = models.Context(repo, PROFILE[0]).resolve("junior", "codex")

@@ -30,6 +30,9 @@ and never sends a `pin` action to Codex.
        tie, odd fields
   T21  audit G13-G17: A09 with its A08, stale probes, passed tasks, one spelling per file, bad attempts, skipped
        judgements, author conflicts, `test: none` reasons, fallback inputs, the quota lock
+  T28 no callable Codex: quota unread, all Claude; a reset Claude window never decides
+  T27 identity locks, own agent file, A19 out of the auto spill rule, BLOCKED and stream quota fallbacks
+  T26 wave routing: a docs-review/spec-recon reader may go to Codex read-only with its agent file; judges never
   T23 the A09 pairing never overrides mode claude, a lead hold, Codex out, a pin or the senior cell; mate must be A08
   T22  the routing table: one row per task's last plan; review findings by the reviewed attempt's engine
   T14  every decision is recorded in route.jsonl, and cost.md reports routing per engine
@@ -312,8 +315,8 @@ def main():
         check("T13 the env beats the repository", eng(KTKIT_ENGINE="claude") == ("claude", "env"))
         os.remove(os.path.join(repo, ".claude", "claude", "models.yml"))
         os.remove(os.path.join(data, "config.json"))
-        check("T13 the install option beats the default", eng(CLAUDE_PLUGIN_OPTION_MODEL_ENGINE="auto") == ("auto", "install"))
-        check("T13 the default is claude", eng() == ("claude", "default"))
+        check("T13 the install option beats the default", eng(CLAUDE_PLUGIN_OPTION_MODEL_ENGINE="claude") == ("claude", "install"))
+        check("T13 the default is auto (8.1.0)", eng() == ("auto", "default"))
         rc, out, _e = run(MODELS, "engine", "turbo", "--repo", repo, "--data", data)
         check("T13 an unknown engine is refused", rc == 2 and "BAD-ENGINE" in out, out)
 
@@ -346,7 +349,7 @@ def main():
               (d["engine"], d["engine_source"], d["profile"]) == ("claude", "repo", 2), (d["engine"], d["engine_source"]))
         io.open(os.path.join(repo15, ".claude", "claude", "models.yml"), "w").write("junior:\n  codex.1: gpt-6.2-sol medium\n")
         rc, out, _e = run(MODELS, "show", "--json", "--repo", repo15, "--data", os.path.join(tmp, "nod15"))
-        check("T15 without an engine line the engine is the default", json.loads(out)["engine"] == "claude", out[:200])
+        check("T15 without an engine line the engine is the default", json.loads(out)["engine"] == "auto", out[:200])
         data16 = os.path.join(tmp, "d16")
         os.makedirs(data16)
         cfgp = os.path.join(data16, "config.json")
@@ -584,6 +587,128 @@ def main():
         rc, out, _e = run(ROUTE, "one", "--role", "worker", "--brief", wb, "--task", "T1", "--skills-dir", skills, "--repo", repo19)
         check("T19 the worker always travels as L0 (its checkpoint rules need filling in)",
               rc == 0 and "$ktkit-worker" not in out, out[:300])
+
+        # T24 -- auto, both ok: a read-only spill goes to Codex when Codex is lower by the margin, else it stays home
+        r24 = Run(tmp, "t24", [("T01", W(action="A02", files="src/a.py"))])
+        rows, _rc, out = r24.plan(reading(30, 7), engine="auto")
+        check("T24 a spill goes to Codex when Codex pressure is lower by the margin", rows["T01"]["engine"] == "codex", out)
+        rows, _rc, out = r24.plan(reading(15, 7), engine="auto")
+        check("T24 within the margin a spill stays on Claude", rows["T01"]["engine"] == "claude", out)
+
+        # T25 -- Codex near or at its limit (5-hour or weekly window) sends everything back to Claude
+        r25 = Run(tmp, "t25", [("T01", W(files="src/a.py")), ("T02", W(action="A02", files="src/b.py"))])
+        rows, _rc, out = r25.plan(reading(60, 97), engine="auto")
+        check("T25 Codex at the wind-down line: every task on Claude",
+              all(r["engine"] == "claude" for r in rows.values()), out)
+        rows, _rc, out = r25.plan(reading(60, 40, reached="secondary"), engine="codex")
+        check("T25 Codex limit reached: every task on Claude, even in mode codex",
+              all(r["engine"] == "claude" for r in rows.values()), out)
+
+        # T26 -- wave routing (8.1.0): a docs-review / spec-recon reader may leave Claude, a judge never does
+        rd = lambda agent, **kw: W(action="A03", needs="files", role="reader", agent="ktkit:" + agent,
+                                  role_file="agents/%s.md" % agent, cell="middle.find", **kw)
+        r26 = Run(tmp, "t26", [("M1", rd("docs-review-mapper", files="docs/a.md")),
+                               ("J1", rd("docs-review-adjudicator", files="docs/a.md")),
+                               ("P1", rd("spec-recon-probe-code", files="src/a.py")),
+                               ("N1", W(action="A03", needs="files", role="reader", agent="ktkit:docs-review-claims",
+                                        files="docs/b.md"))])
+        rows, _rc, out = r26.plan(reading(30, 7), engine="auto")
+        check("T26 a reader goes to Codex as a read-only spill when Codex is lower by the margin",
+              rows["M1"]["engine"] == "codex" and rows["M1"]["role"] == "reader" and rows["M1"]["sandbox"] == "read-only"
+              and rows["M1"]["run"] == "background"
+              and rows["M1"].get("role_file") == os.path.realpath(os.path.join(ROOT, "agents", "docs-review-mapper.md")), out)
+        check("T26 a judge never gets a codex line", rows["J1"]["engine"] == "claude" and "stays on Claude" in rows["J1"]["reason"], out)
+        check("T26 a reader without role_file gets the plugin's own agent file",
+              rows["N1"]["engine"] == "codex" and rows["N1"]["role_file"].endswith("agents/docs-review-claims.md"), out)
+        check("T26 every reader agent name is a real agent file",
+              all(os.path.isfile(os.path.join(ROOT, "agents", n + ".md")) for n in route.READER_AGENTS))
+        check("T26 no senior judge is a reader", not any(n in route.READER_AGENTS for n in (
+            "docs-review-adjudicator", "docs-review-failure", "docs-review-fix-safety", "docs-review-implication",
+            "docs-review-solo-reviewer", "spec-recon-arbiter-impl", "spec-recon-probe-runtime", "spec-recon-probe-vcs")))
+        rows, _rc, out = r26.plan(reading(15, 7), engine="auto")
+        check("T26 within the margin a reader stays on Claude, dispatched as the agent itself",
+              rows["M1"]["engine"] == "claude" and "role" not in rows["M1"] and rows["M1"]["agent"] == "ktkit:docs-review-mapper", out)
+        r26b = Run(tmp, "t26b", [("X1", W(action="A08", role="reader", agent="ktkit:docs-review-mapper"))])
+        rows, _rc, out = r26b.plan(reading(30, 7), engine="auto")
+        check("T26 role reader on an action other than A03 is invalid", rows["X1"]["engine"] == "invalid", out)
+        bf = os.path.join(tmp, "reader-brief.md")
+        io.open(bf, "w").write("Slice: docs/a.md against requirements R1-R3.\n")
+        rc, out, err = run(ROUTE, "one", "--role", "reader", "--brief", bf, "--task", "M1",
+                           "--role-file", os.path.join(ROOT, "agents", "docs-review-mapper.md"), "--repo", ROOT)
+        check("T26 the reader brief embeds the agent file's body, not its frontmatter",
+              rc == 0 and "## Role file — docs-review-mapper.md" in out and "\nname: docs-review-mapper" not in out
+              and "READER: DONE" in out and "-s read-only" in out, (out + err)[:400])
+        rc, out, err = run(ROUTE, "one", "--role", "reader", "--brief", bf, "--task", "J1",
+                           "--role-file", os.path.join(ROOT, "agents", "docs-review-adjudicator.md"), "--repo", ROOT)
+        check("T26 a judge's file is refused as a reader", rc == 2 and "NOT-A-READER" in out, out)
+        ok_reply = "| R1 | Covered | docs/a.md:12 |\nREADER: DONE — rows: 1"
+        check("T26 the reader validator accepts output then DONE", route.check("reader", ok_reply))
+        check("T26 the reader validator accepts BLOCKED",
+              route.check("reader", "READER: BLOCKED — missing: docs/a.md — the path is not in the slice"))
+        check("T26 the reader validator rejects DONE with no output", not route.check("reader", "READER: DONE — rows: 0"))
+        check("T26 the reader validator rejects output with no closing line", not route.check("reader", "| R1 | Covered |"))
+        check("T26 a DONE whose output cites nothing is not a result",
+              not route.check("reader", "wrote shard 1 -- 12 rows\nREADER: DONE — rows: 12"))
+
+        # T27 -- the 8.1.0 audit: identity locks without `role`, the plugin's own file only, A19 keeps its rule,
+        # BLOCKED and stream quota fall back with the task's own Claude pair
+        r27 = Run(tmp, "t27", [("V1", W(action="A03", needs="files", agent="ktkit:spec-recon-probe-vcs", files="x")),
+                               ("F1", W(action="A03", needs="files", role="reader", agent="ktkit:docs-review-mapper",
+                                        role_file="/tmp/agents/docs-review-mapper.md", files="x")),
+                               ("T1", W(action="A19", files="docs/a.md")),
+                               ("R1", W(action="A03", needs="files", agent="ktkit:docs-review-mapper", cell="middle.find",
+                                        files="docs/a.md"))])
+        rows, _rc, out = r27.plan(reading(30, 7), engine="auto")
+        check("T27 a forge probe stays on Claude even without `role: reader`", rows["V1"]["engine"] == "claude", out)
+        check("T27 a role_file that is not the plugin's own file keeps the task on Claude", rows["F1"]["engine"] == "claude", out)
+        check("T27 A19 is not moved by the read-only auto rule", rows["T1"]["engine"] == "claude", out)
+        check("T27 a Codex reader line carries the task's own Claude cell and agent",
+              rows["R1"]["engine"] == "codex" and rows["R1"]["claude_cell"] == "middle.find"
+              and rows["R1"]["claude_agent"] == "ktkit:docs-review-mapper", out)
+        blocked = os.path.join(tmp, "blocked.last")
+        io.open(blocked, "w").write("READER: BLOCKED — missing: 01c-code-index.md — not in the brief\n")
+        rc, out, _e = run(ROUTE, "fallback", "--base", r27.base, "--task", "R1", "--exit", "0", "--role", "reader",
+                          "--reply-file", blocked)
+        v = json.loads(out.strip().splitlines()[-1])
+        check("T27 a BLOCKED reader reruns on Claude with its own cell", v["engine"] == "claude"
+              and v.get("claude_cell") == "middle.find" and "blocked" in v["reason"], out)
+        sf = os.path.join(tmp, "stream.jsonl")
+        io.open(sf, "w").write(json.dumps({"type": "turn.failed", "error": {"message": "You've hit your usage limit"}}) + "\n")
+        rc, out, _e = run(ROUTE, "fallback", "--base", r27.base, "--task", "R1", "--exit", "1", "--role", "reader",
+                          "--stream-file", sf)
+        v = json.loads(out.strip().splitlines()[-1])
+        check("T27 a quota error only in the stream is a quota refusal", v["reason"] == "quota", out)
+        r27p = Run(tmp, "t27p", [("M1", W(action="A03", needs="files", agent="ktkit:docs-review-mapper", files="a.md")),
+                                 ("J1", W(action="A03", needs="files", agent="ktkit:docs-review-adjudicator", files="a.md"))])
+        rows, _rc, out = r27p.plan(reading(30, 7, xstate="SKIP"), engine="auto")
+        check("T27 with Codex unknown the judge waits on hold beside the probe (D81)",
+              rows["J1"]["engine"] == "hold" and rows["M1"].get("probe"), out)
+        rows, _rc, out = r27p.plan(reading(30, 7, xstate="SKIP"), "--after-probe", engine="auto")
+        check("T27 --after-probe never issues the probe again and releases the judge on Claude",
+              not any(r.get("probe") for r in rows.values()) and rows["M1"]["engine"] == "claude"
+              and rows["J1"]["engine"] == "claude", out)
+
+        # T28 -- no callable Codex: its quota is not read and nothing leaves Claude; a Claude row whose window
+        # already reset never decides
+        r28 = Run(tmp, "t28", [("T01", W(files="src/a.py"))])
+        rc, out, err = run(ROUTE, "plan", "--base", r28.base, "--group", "g1", "--codex-callable", "no",
+                           "--repo", r28.repo, "--data", os.path.join(r28.base, "nodata"), "--engine", "auto")
+        rows28 = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+        check("T28 without a callable Codex every task stays on Claude and its quota is not read",
+              rows28 and rows28[0]["engine"] == "claude" and rows28[0].get("codex_state") == "out"
+              and "not callable" in " ".join(rows28[0].get("notes") or []) + rows28[0]["reason"], out + err)
+        import subprocess as _sp
+        real_run = _sp.run
+        class _P(object):
+            stdout = json.dumps({"status": "OK", "limits": [
+                {"kind": "session", "percent": 99.0, "active": True, "minutes": -5},
+                {"kind": "weekly_all", "percent": 21.0, "active": False, "minutes": 9000}]})
+        try:
+            route.subprocess.run = lambda *a_, **k_: _P()
+            cr = route.claude_reading()
+        finally:
+            route.subprocess.run = real_run
+        check("T28 a Claude window already reset is not the reading", cr["percent"] == 21.0, cr)
 
         # T23 -- the A09 pairing never overrides a lock, and pairs only with an A08 (sync audit round 3, F1/F2)
         r23 = Run(tmp, "t23", [("T01", W(files="src/a.py")),

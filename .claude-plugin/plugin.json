@@ -17,8 +17,8 @@
     "model_engine": {
       "type": "string",
       "title": "Engine mode",
-      "description": "claude = every task runs on Claude (default). codex = work both engines can do goes to Codex while its quota is ok. auto = weigh both quota readings. /ktkit:config engine <mode> overrides it later.",
-      "default": "claude",
+      "description": "auto = work both engines can do goes to the side with less quota pressure; without a callable Codex everything stays on Claude (default). claude = every task runs on Claude. codex = such work goes to Codex while its quota is ok. /ktkit:config engine <mode> overrides it later.",
+      "default": "auto",
       "options": [
         "claude",
         "codex",

@@ -10,6 +10,7 @@
   Q7  the newest rollout by modification time is the one read; its last token_count wins
   Q8  --json prints one object; the plain line names the state
   Q11 only an event_msg envelope; at the reset second it is history; a long line after the event
+  Q12 the newest quota event by timestamp across rollouts; a reached limit without a number stays reached
   Q10 a live window beats a reset one; an older rollout is read when the newest has no reading; wrong types never OK
   Q9  `cost_log.py readings` records both readings at a boundary (no Claude login reachable here: SKIP, no number)
       and cost.md shows them, a state with no number as `-`
@@ -166,6 +167,30 @@ def main():
             fh.write(json.dumps({"type": "response_item", "payload": {"text": "x" * (3 * 1024 * 1024)}}) + "\n")
         check("Q11 a line longer than the first window does not hide the reading",
               codex_quota.read(root11, now=1000)["percent"] == 91.0)
+
+        # Q12 -- the newest event by its own timestamp, whatever file was touched last; a reached limit
+        # with no live number is still reached
+        root12 = os.path.join(tmp, "q12")
+        d12 = os.path.join(root12, "sessions", "2026", "12", "06")
+        os.makedirs(d12)
+        def ev(ts, pct, reached=None, window=True):
+            rl = {"rate_limit_reached_type": reached}
+            if window:
+                rl["primary"] = {"used_percent": pct, "window_minutes": 10080, "resets_at": 4102444800}
+            return json.dumps({"timestamp": ts, "type": "event_msg",
+                               "payload": {"type": "token_count", "rate_limits": rl}}) + "\n"
+        newer = os.path.join(d12, "rollout-new.jsonl")
+        older = os.path.join(d12, "rollout-old.jsonl")
+        io.open(newer, "w").write(ev("2026-12-07T10:00:00.000Z", 98.0))
+        io.open(older, "w").write(ev("2026-12-07T09:00:00.000Z", 12.0))
+        os.utime(newer, (1, 1))                       # the file with the older event was touched last
+        r12 = codex_quota.read(root12, now=1000)
+        check("Q12 the newest event wins by its timestamp, not by file mtime", r12["percent"] == 98.0, r12)
+        io.open(newer, "w").write(ev("2026-12-07T10:00:00.000Z", None, reached="secondary", window=False))
+        os.utime(newer, (1, 1))
+        r12b = codex_quota.read(root12, now=1000)
+        check("Q12 a reached limit with no window number stays reached",
+              r12b.get("reached") == "secondary" and r12b["state"] == "OK", r12b)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

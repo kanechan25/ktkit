@@ -2,8 +2,8 @@
 """The Codex side of the role contracts, and one brief delegated outside a run (G16).
 
   CS1  the Codex plugin manifest carries the Claude manifest's version, ships `codex/skills/`
-       with the six contracts, and the Codex marketplace lists it from the repository root
-  CS2  `l2` is a dry run until --apply; --apply writes the six copies and their version marks;
+       with the seven contracts, and the Codex marketplace lists it from the repository root
+  CS2  `l2` is a dry run until --apply; --apply writes the seven copies and their version marks;
        `status` and `skill-line` then report them; an edited copy is SKEW; ~/.codex/skills is refused
   CS3  `l1` without --apply prints the two `codex plugin` commands and runs nothing
   CS4  an installed Codex plugin is read from the Codex home: same version OK, older SKEW
@@ -65,7 +65,7 @@ def main():
               (codex.get("version"), claude.get("version")))
         skills = os.path.join(ROOT, codex.get("skills", ""))
         roles = sorted(d for d in os.listdir(skills) if os.path.isfile(os.path.join(skills, d, "SKILL.md")))
-        check("CS1 it ships the six role contracts", roles == sorted("ktkit-" + r for r in codex_setup.ROLES), roles)
+        check("CS1 it ships the seven role contracts", roles == sorted("ktkit-" + r for r in codex_setup.ROLES), roles)
         entry = (market.get("plugins") or [{}])[0]
         check("CS1 the marketplace lists the plugin from the repository root",
               entry.get("name") == codex.get("name") and entry.get("source") == "./", entry)
@@ -76,8 +76,8 @@ def main():
         check("CS2 l2 without --apply writes nothing", rc == 0 and not os.path.exists(dest) and "dry run" in out, out)
         rc, out = run(SETUP, "l2", "--skills-dir", dest, "--apply")
         marks = [io.open(os.path.join(dest, "ktkit-" + r, ".ktkit-version")).read().strip() for r in codex_setup.ROLES]
-        check("CS2 --apply writes the six copies and their version marks",
-              rc == 0 and marks == [claude["version"]] * 6, (rc, out, marks))
+        check("CS2 --apply writes the seven copies and their version marks",
+              rc == 0 and marks == [claude["version"]] * len(codex_setup.ROLES), (rc, out, marks))
         rc, out = run(SETUP, "status", "--skills-dir", dest, "--codex-home", os.path.join(tmp, "nohome"))
         check("CS2 status reports them current", out.startswith("OK    codex role skills (L2)"), out)
         rc, out = run(SETUP, "skill-line", "--role", "resolver", "--skills-dir", dest)

@@ -8,15 +8,15 @@ the agent files, so the two cannot drift.
 
 The `Model` column is what the agent file declares — the value used when a dispatch passes nothing. Every dispatch of a run passes its cell's pair instead (references/models.md, "Passing a cell's pair"), so the `Cell` column is what actually decides the model and effort.
 
-| Role | Agent | `tools` | Model | Cell (passed at the call) |
-| ---- | ----- | ------- | ----- | ------------------------- |
-| probe-code | `ktkit:spec-recon-probe-code` | `Read, Grep, Glob` | haiku | `junior.find` |
-| probe-artifact | `ktkit:spec-recon-probe-artifact` | `Read, Bash` | sonnet | `middle.find` |
-| probe-vcs | `ktkit:spec-recon-probe-vcs` | `Read, Bash` | sonnet | `middle.find` |
-| probe-runtime | `ktkit:spec-recon-probe-runtime` | `Read, Bash` | sonnet | `middle.find` |
-| state-extract | `ktkit:spec-recon-state-extract` | `Read, Write, Grep, Glob` | sonnet | `middle.find` |
-| arbiter-impl | `ktkit:spec-recon-arbiter-impl` | `Read, Grep, Glob` | opus | `senior` |
-| gap-design | `ktkit:spec-recon-gap-design` | `Read, Grep, Glob` | inherit | `middle.find` |
+| Role | Agent | `tools` | Model | Cell (passed at the call) | Routable (8.1.0) |
+| ---- | ----- | ------- | ----- | ------------------------- | ---------------- |
+| probe-code | `ktkit:spec-recon-probe-code` | `Read, Grep, Glob` | haiku | `junior.find` | yes — `reader` |
+| probe-artifact | `ktkit:spec-recon-probe-artifact` | `Read, Bash` | sonnet | `middle.find` | yes — `reader` |
+| probe-vcs | `ktkit:spec-recon-probe-vcs` | `Read, Bash` | sonnet | `middle.find` | no — Claude only |
+| probe-runtime | `ktkit:spec-recon-probe-runtime` | `Read, Bash` | sonnet | `middle.find` | no — Claude only |
+| state-extract | `ktkit:spec-recon-state-extract` | `Read, Write, Grep, Glob` | sonnet | `middle.find` | yes — `reader` |
+| arbiter-impl | `ktkit:spec-recon-arbiter-impl` | `Read, Grep, Glob` | opus | `senior` | no — Claude only |
+| gap-design | `ktkit:spec-recon-gap-design` | `Read, Grep, Glob` | inherit | `middle.find` | yes — `reader` |
 
 Only three tool sets appear, and that is not tidiness. Tool grants on this harness are **not
 monotonic**: a role declaring `Read, Grep, Glob, Bash` receives `Read, Bash`, with `Grep` and `Glob`
