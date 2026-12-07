@@ -1048,6 +1048,12 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.1.0 — Codex where it fits, Claude when it runs out
+
+**The engine mode now defaults to `auto`.** Work both engines can do — workers, bulk edits, read-only lookups, and the read-only agents of `spec-recon` and `docs-review` waves — goes to the side with less quota pressure. Judges, live-system and forge probes always stay on Claude. A machine without a callable Codex behaves as before. `/ktkit:config engine claude` turns routing off.
+
+**Codex quota is watched.** When Codex reaches a limit, comes within 4% of either its 5-hour or weekly window, or refuses a call for quota, every task goes back to Claude until a newer reading says otherwise. A Codex call runs outside the Bash sandbox; to avoid a permission prompt each time, add `codex` to `sandbox.excludedCommands` in your own settings.
+
 ### Upgrading to 8.0.0 — every dispatch on its cell, and a second engine
 
 **Breaking.** `/ktkit:feat-req-execute` no longer writes the plan: `/ktkit:feat-req-plan` does (`/speckit-plan`, `/speckit-tasks`, `/speckit-analyze`), and chain step 04 runs it. Run directly, execute stops when `plan.md` or `tasks.md` is missing and names that skill.
