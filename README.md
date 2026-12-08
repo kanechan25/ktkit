@@ -1052,6 +1052,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.2.2 — a session quota-handoff paused starts no Codex work
+
+`/ktkit:quota-handoff --at <pct>` stopped new subagents at its threshold, but the router never read it: `route.py plan` still planned Codex lines, `route.py run` still launched them, and a `codex exec` from Bash went through, each paid for in the lead's Claude quota. The router now reads the session's quota-handoff state (no network): while it is `triggered` or `paused`, `route.py plan` answers `wind-down` for every line, `route.py run` launches nothing, and `/ktkit:lead` and `/ktkit:delegate` go to the pause procedure. The quota-handoff hook also watches `Bash` before it runs and refuses only a command that starts `codex exec` or `route.py run`, and only once the session is held. A session that never ran `/ktkit:quota-handoff` pays one more interpreter start per Bash call and nothing else.
+
 ### Upgrading to 8.2.1 — a Codex reply is no longer thrown away for how it writes a path
 
 A Codex reply whose citations were markdown links (`[a.ts:12](/abs/a.ts:12)`), in backticks, `#L12` anchors or absolute paths with a space was refused as `UNPARSEABLE` and rerun on Claude, so the same reading was paid twice. A global rule Codex reads (an `AGENTS.md`, or a `CLAUDE.md` it is told to follow) is enough to produce those forms. `route.py check` now reads each citation as the bare `path:line` it names, and every role contract that asks for a `path:line` asks for it bare and says its format wins over such a rule. Nothing to do on upgrade; if you installed the role contracts at the Codex side (`/ktkit:codex-setup l2 --apply` or `l1 --apply`), run the same command again to refresh them; `/ktkit:codex-setup` shows an outdated copy as `SKEW`.
