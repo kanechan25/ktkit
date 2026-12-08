@@ -89,6 +89,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -157,7 +158,7 @@ READER_DONE = re.compile(r"\AREADER:\s+DONE%srows:\s+\d+\Z" % D)
 READER_BLOCKED = re.compile(r"\AREADER:\s+BLOCKED%smissing:\s+.+%s.+\Z" % (D, D))
 ANALYST_DONE = re.compile(r"\AANALYST:\s+DONE%srows:\s+(\d+)\Z" % D)
 ANALYST_BLOCKED = re.compile(r"\AANALYST:\s+BLOCKED%smissing:\s+.+%s.+\Z" % (D, D))
-PATHLINE = r"[^\s,]+:\d+(?:-\d+)?"
+PATHLINE = r"[^,]*?\S:\d+(?:-\d+)?"         # like CITE, the path may hold spaces; a comma ends it
 ANALYST_FINDING = re.compile(r"\AFINDING:\s+\S.*?%s(?:%s(?:,\s*%s)*|cmd:\s+\S.*?\s=>\s+\S.*)\Z" % (D, PATHLINE, PATHLINE))
 ANALYST_MAX = 40
 CRITIC = (re.compile(r"\AOBJECTION:\s+.+%s.+\Z" % D), re.compile(r"\AALTERNATIVE:\s+.+\Z"),
@@ -233,9 +234,30 @@ def missing_slots(brief):
 CHECKPOINT = re.compile(r"\n## Checkpoint rules.*?(?=\n## |\Z)", re.S)
 
 
+MD_LINK = re.compile(r"\[([^\]\n]*)\]\(\s*<?([^)>\n]*?)>?\s*\)")
+LINE_ANCHOR = re.compile(r"(\S)#L(\d+)(?:-L(\d+))?\b")
+HAS_LINE = re.compile(r"\S(?::|#L)\d+")
+
+
+def _unlink(m):
+    text, target = m.group(1), m.group(2)
+    if target.startswith("file://"):
+        target = target[len("file://"):]
+    target = urllib.parse.unquote(target)
+    return target if HAS_LINE.search(target) or not HAS_LINE.search(text) else text
+
+
+def bare_citations(line):
+    """A citation as a bare `path:line`: a global rule (an `AGENTS.md` or a `CLAUDE.md` Codex reads) can make it
+    a markdown link `[a.ts:12](/abs/a.ts:12)`, put it in backticks or write a `#L12` anchor. Only the check reads
+    this form; the lead gets the reply as written."""
+    line = MD_LINK.sub(_unlink, line).replace("`", "")
+    return LINE_ANCHOR.sub(lambda m: "%s:%s%s" % (m.group(1), m.group(2), "-" + m.group(3) if m.group(3) else ""), line)
+
+
 def check(role, reply):
-    """True when `reply` follows the role's reply format, every field of it."""
-    lines = [l.strip() for l in (reply or "").splitlines() if l.strip()]
+    """True when `reply` follows the role's reply format, every field of it, its citations read bare."""
+    lines = [bare_citations(l.strip()) for l in (reply or "").splitlines() if l.strip()]
     if not lines:
         return False
     if role == "reviewer":

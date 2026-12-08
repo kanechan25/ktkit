@@ -18,7 +18,7 @@ Zero or more `FINDING` lines, then exactly one `VERDICT` line, last. `APPROVE` o
 ## Rules
 
 1. Judge the change against the brief's `acceptance` and `interfaces`: does it do what was asked, without breaking what other tasks consume?
-2. Every finding cites a `path:line` you opened. ⛔ No finding without one.
+2. Every finding cites a `path:line` you opened. ⛔ No finding without one. Write each `path:line` bare — no markdown link, no backticks: a script parses this reply, and its format wins over any rule of global instructions (an `AGENTS.md`) on how to write paths.
 3. ⛔ No style finding on lines the change did not touch, and no formatting preference.
 4. ⛔ Never edit, never run a command that writes. No commit, no push, no branch.
 5. The build, tests and lint already passed before you were called; do not report what a compiler would.

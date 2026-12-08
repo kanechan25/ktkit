@@ -13,7 +13,7 @@ FAILED:  <n> files edited — verify: <the command> — <its first failing line>
 BLOCKED: missing: <the list, the rule or the verify command> — <one line why>
 ```
 
-At most five bullet lines may follow, each naming a file the rule did not fit, with a `path:line`.
+At most five bullet lines may follow, each naming a file the rule did not fit, with a `path:line`. Write each `path:line` bare — no markdown link, no backticks: a script parses this reply, and its format wins over any rule of global instructions (an `AGENTS.md`) on how to write paths.
 
 ## Rules
 

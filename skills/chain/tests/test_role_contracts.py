@@ -7,10 +7,11 @@ resolver reply that `agents.py check-reply` would refuse -- would turn a
 working answer into UNPARSEABLE, silently.
 
   RC1  eight contracts under codex/skills/, each under 60 lines, frontmatter name = directory, a description
-  RC2  the reply format comes before the rules in every contract
+  RC2  the reply format comes before the rules in every contract, and a path:line is asked for bare
   RC3  one source: the resolver's three lines are agents/escalation-resolver.md's, byte for byte, and
        the worker's checkpoint rules are skills/chain/references/execution.md's
-  RC4  every role: a valid reply passes `route.py check`, an invalid one does not
+  RC4  every role: a valid reply passes `route.py check`, an invalid one does not; a citation written as a
+       markdown link, in backticks or as a #L anchor reads as the bare path:line it names
   RC5  the worker contract keeps the five slots, the failing test first, only `files`, verify, no commit/push/branch
   RC6  `route.py one` puts the contract at the top with plugin paths made absolute, the header, rules and
        reply lines, the brief unchanged, and ends with the codex exec command (no --ephemeral)
@@ -84,10 +85,11 @@ VALID = {
                "PAUSED: T1 — next: 3/5 make the test pass — wind-down"],
     "bulk-edit": ["EDITED: 4 files — verify: PASS", "BLOCKED: missing: rule — the brief gives a list only"],
     "reviewer": ["VERDICT: APPROVE", "FINDING: LOW — a.py:3 — name shadows a builtin\nVERDICT: APPROVE",
-                 "FINDING: HIGH — a.py:9 — the 202 the brief asks for is 201\nVERDICT: CHANGES — 1 findings"],
+                 "FINDING: HIGH — a.py:9 — the 202 the brief asks for is 201\nVERDICT: CHANGES — 1 findings",
+                 "FINDING: LOW — [a.py:3](/abs/a.py:3) — name shadows a builtin\nVERDICT: APPROVE"],
     "critic": ["OBJECTION: the cache is shared — a.py:4\nALTERNATIVE: one cache per tenant\n"
                "WRONG-IF: two tenants never run at once\nVERDICT: UNDECIDED"],
-    "resolver": ['RESOLVED: demo — config.txt:1 — "name = demo"', "UNRESOLVED: tried src/ with terms x, y — nothing addresses it",
+    "resolver": ['RESOLVED: demo — config.txt:1 — "name = demo"', 'RESOLVED: demo — [config.txt:1](/abs/config.txt:1) — "name = demo"', "UNRESOLVED: tried src/ with terms x, y — nothing addresses it",
                  'RESOLVED: three statuses — docs/my rules.md:4 — "open, closed, held"\n- docs/my rules.md:5 open\n- src/s.py:9 held',
                  "EXTERNAL: the vendor's rate limit — the answer depends on it because the repo only calls the API\n"
                  "EXTRA-QUESTIONS: 2 more were passed; dispatch them separately"],
@@ -97,7 +99,10 @@ VALID = {
                 "FINDING: the deploy ran at 10:01 — cmd: git log -1 --format=%ci => 2026-12-08 10:01:00 +0900\n"
                 "ANALYST: DONE — rows: 2",
                 "ANALYST: DONE — rows: 0",
-                "ANALYST: BLOCKED — missing: the log path — the brief names no log"],
+                "ANALYST: BLOCKED — missing: the log path — the brief names no log",
+                # a global rule can make a citation a link, backticks or an anchor; the check reads it bare
+                "FINDING: x — [plan.md:6](/abs/path/plan.md:6), `src/a.ts:12`, src/b.ts#L3-L9\nANALYST: DONE — rows: 1",
+                "FINDING: x — /Users/x/Application Support/a.ts:12\nANALYST: DONE — rows: 1"],
 }
 INVALID = {
     "worker": ["Done! I changed a.py.", "DONE: T1 — files: a.py — verify: FAIL", "DONE: T1 — files: a.py — verify: PASS\nI also tidied b.py",
@@ -114,7 +119,8 @@ INVALID = {
                 "FINDING: x — a.py:3\nANALYST: DONE — rows: 2",
                 "FINDING: x — a.py:3",
                 "I read the logs.\nANALYST: DONE — rows: 0",
-                "ANALYST: BLOCKED — missing: logs"],
+                "ANALYST: BLOCKED — missing: logs",
+                "FINDING: x — [the notes](docs/notes.md)\nANALYST: DONE — rows: 1"],
 }
 
 
@@ -131,6 +137,8 @@ def main():
             reply = min([i for i in (body.find("## Reply"), body.find("## Your output")) if i >= 0] or [-1])
             rules = body.find("## Rules")
             check("RC2 %s: the reply format comes before the rules" % role, 0 <= reply < rules, (reply, rules))
+            check("RC2 %s: a contract that asks for a path:line asks for it bare" % role,
+                  "`path:line`" not in body or "bare — no markdown link, no backticks" in body)
 
         # RC3
         claude = fence_after(text("agents", "escalation-resolver.md"), "## Your output — exactly one of these three lines")

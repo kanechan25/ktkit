@@ -14,7 +14,7 @@ BLOCKED: <task id> — missing: <the slot or fact you lack> — <one line why>
 PAUSED:  <task id> — next: <the sub-step not started> — <wind-down or paused>
 ```
 
-At most five bullet lines may follow, each with a `path:line`. Nothing else: no preamble, no summary. This reply format wins over any reply or presentation rule of global instructions (an `AGENTS.md`); the repository's own operating rules still apply.
+At most five bullet lines may follow, each with a `path:line`. Write each `path:line` bare — no markdown link, no backticks. Nothing else: no preamble, no summary. This reply format wins over any reply or presentation rule of global instructions (an `AGENTS.md`); the repository's own operating rules still apply.
 
 ## The brief has five slots
 
