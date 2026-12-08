@@ -200,10 +200,13 @@ def on_submit(p):
     if seen is None or any(k not in seen for k in now):
         remember(data, sid, now)            # first prompt, or a record from an older version: start from here
         return
-    if all(seen.get(k) == now[k] for k in ("profile", "source", "repo_table", "engine", "engine_source")):
+    if all(seen.get(k) == now[k] for k in ("profile", "source", "repo_table", "engine", "engine_source",
+                                           "orchestrate", "orchestrate_source")):
         return                              # the table in force is the same, whatever was rewritten
     remember(data, sid, now)
-    if (seen.get("profile"), seen.get("source")) != (now["profile"], now["source"]):
+    if (seen.get("orchestrate"), seen.get("orchestrate_source")) != (now["orchestrate"], now["orchestrate_source"]):
+        what = "now orchestrate %s (source: %s)" % (ctx.orchestrate, ctx.orchestrate_source)
+    elif (seen.get("profile"), seen.get("source")) != (now["profile"], now["source"]):
         what = "now profile %d (source: %s)" % (ctx.profile, ctx.profile_source)
     elif (seen.get("engine"), seen.get("engine_source")) != (now["engine"], now["engine_source"]):
         what = "now engine %s (source: %s)" % (ctx.engine, ctx.engine_source)

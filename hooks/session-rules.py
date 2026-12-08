@@ -83,6 +83,10 @@ MODEL_RULE = """
 A skill passes a cell's pair to a dispatch only where its instructions say so. `--profile 1|2` on a ktkit skill sets the table for that invocation; `/ktkit:config 1|2` flips it everywhere, `/ktkit:config 1|2 --repo` pins this repository.
 """
 
+MODE_RULE = """
+[ktkit] Model protocol — orchestrate {mode} (source: {source}): {text}. Follow each `pass:` line `dispatch_log.py` prints. `/ktkit:config orchestrate tier|share|off` changes it everywhere, `--repo` pins this repository.
+"""
+
 AGENT_RULE = """
 [ktkit] Agent protocol — when a ktkit skill dispatches a slot (not a fixed agent such as ktkit:minimal-diff-guard), resolve it first:
     python3 {script} resolve --slot <slot> [--paths <files>] [--base <chain-dir> | --repo <root>]
@@ -131,6 +135,9 @@ def model_block(root):
             models.atomic_write(path, json.dumps(rec, sort_keys=True) + "\n")
     except Exception:                                      # noqa: BLE001
         pass
+    if ctx.orchestrate != "tier":
+        return MODE_RULE.format(mode=ctx.orchestrate, source=ctx.orchestrate_source,
+                                text=models.MODE_TEXT[ctx.orchestrate])
     return MODEL_RULE.format(profile=ctx.profile, source=ctx.profile_source,
                              row1=" · ".join(cells[:3]), row2=" · ".join(cells[3:]))
 

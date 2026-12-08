@@ -25,6 +25,12 @@ What it checks depends on whose agent runs (references/models.md, R18):
                                      `agents.py resolve --record --key` recorded one for this
                                      dispatch, `subagent_type` must be that agent
 
+Under orchestrate `share` (8.2.0) there is no cell pair: an effort, when passed, must be the session's
+(`effort.level` of the payload); a ktkit agent whose file declares a `model:` must be passed a model (the
+session's alias -- not compared, the transcript can lag a model switch, T15), one whose file declares an
+`effort:` the session's effort; an owner's agent still gets neither a model nor, when its file decides it,
+an effort (R18). A registration made under another mode is refused. Under `off` nothing is checked.
+
 The first notch denies only what is present and wrong. The second notch also
 refuses a missing field the agent's tier must carry. It is on for every
 registration `dispatch_log.py --cell` writes (`"require": true`), because every
@@ -89,6 +95,12 @@ def check(payload):
     if ti.get("resume") and not ti.get("subagent_type"):
         return None                     # a resumed agent keeps what it started with; nothing here to check
     agent = ti.get("subagent_type") or "general-purpose"
+    reg_data = reg.get("data") if isinstance(reg.get("data"), str) else None
+    try:
+        if models.Context(reg.get("repo") or os.path.dirname(run), None, reg_data).orchestrate == "off":
+            return None                 # orchestrate off: a plain session, nothing is checked (ĐA-10)
+    except Exception:                   # noqa: BLE001 -- unreadable: the checks below fail open on their own
+        pass
 
     expected = None
     rec = dispatch_label.resolved_agent(run, key)
@@ -110,10 +122,18 @@ def check(payload):
     if data and not dispatch_label.real_dir(data):
         return None                     # the switch it was registered against is gone: nothing to compare with
     ctx = models.Context(reg.get("repo") or os.path.dirname(run), reg.get("profile") if flagged else None, data)
-    if ctx.unverified and not flagged:
+    if ctx.mode_unverified:
+        return None                     # the mode itself is a guess: a source that could set it is unreadable
+    want = ctx.effective(cell)
+    session = want["model"] == models.SESSION
+    if ctx.unverified and not flagged and not session:
         return None                     # the switch is there but unreadable: the pair is a guess, not a measurement
-    want = ctx.resolve(cell)
-    if not flagged and reg.get("profile") is not None and reg.get("profile") != want["profile"]:
+    if reg.get("orchestrate") and reg["orchestrate"] != ctx.orchestrate:
+        return ("ktkit gate: dispatch %s was registered under orchestrate %s; orchestrate is now %s (source %s). "
+                "Register it again with `dispatch_log.py --cell %s` under a new --key (e.g. %s-r2) and send the new "
+                "label with what its `pass:` line says." % (key, reg["orchestrate"], ctx.orchestrate,
+                                                             ctx.orchestrate_source, cell, key))
+    if not session and not flagged and reg.get("profile") is not None and reg.get("profile") != want["profile"]:
         return ("ktkit gate: dispatch %s was registered on profile %s; the profile in force is now %d (source %s). "
                 "Register it again with `dispatch_log.py --cell %s` and send the new label with what its `pass:` "
                 "line says, so the dispatch is measured on the profile it runs on."
@@ -121,12 +141,15 @@ def check(payload):
     conf = reg.get("configured") if isinstance(reg.get("configured"), dict) else {}
     if conf and (conf.get("model"), conf.get("effort")) != (want["model"], want["effort"]):
         return ("ktkit gate: dispatch %s was registered with `%s` · `%s`; the cell's pair is now %s. Register it "
-                "again with `dispatch_log.py --cell %s` and send the new label with what its `pass:` line says, so "
-                "the dispatch is measured on the pair it runs on."
-                % (key, conf.get("model"), conf.get("effort"), pair_text(want, cell), cell))
+                "again with `dispatch_log.py --cell %s` under a new --key (e.g. %s-r2) and send the new label with "
+                "what its `pass:` line says, so the dispatch is measured on the pair it runs on."
+                % (key, conf.get("model"), conf.get("effort"),
+                   "the session's" if session else pair_text(want, cell), cell, key))
     tier, declared = dispatch_label.agent_tier(run, agent)
     has_m, model = field(ti, "model")
     has_e, effort = field(ti, "effort")
+    if session:
+        return check_session(payload, ctx, key, agent, tier, declared, has_m, model, has_e, effort)
     require = os.environ.get("KTKIT_GATE_REQUIRE") == "1" or reg.get("require") is True
     pair = pair_text(want, cell)
     if tier in ("ktkit", "builtin"):
@@ -158,6 +181,51 @@ def check(payload):
     if require and not has_e:
         return "ktkit gate: dispatch %s must pass effort `%s` to `%s`, which declares none." % (
             key, want["effort"], agent)
+    return None
+
+
+def check_session(payload, ctx, key, agent, tier, declared, has_m, model, has_e, effort):
+    """orchestrate share (8.2.0): the dispatch runs on the session's model and effort.
+
+    The session's effort is the payload's `effort.level` (T01). The session's model is never compared: the
+    newest assistant entry of the transcript can still name the model before a switch, and a nested caller's
+    model is not the main session's (T15) -- it is only used to name the alias in a message, and what really
+    ran is recorded by `model-record.py`. A ktkit agent whose file declares a model must be passed one (any
+    alias), unless the session runs a model no alias names; one whose file declares an effort must be passed
+    the caller's.
+    """
+    if ctx.orchestrate != "share":
+        return None
+    import dispatch_label
+    caller = payload.get("effort").get("level") if isinstance(payload.get("effort"), dict) else None
+    if tier == "owner":
+        if has_m:
+            return ("ktkit gate: dispatch %s passes model `%s` to `%s`, an agent its owner configured -- do not "
+                    "pass a model to it (R18)." % (key, model, agent))
+        if has_e and declared is not None:
+            return ("ktkit gate: dispatch %s passes an effort to `%s`, whose owner %s -- pass none (R18)."
+                    % (key, agent, "decides it in its file" if declared != "unknown" else
+                       "this run's agents.json does not describe"))
+        if has_e and caller and effort != caller:
+            return ("ktkit gate: dispatch %s passes effort `%s`; under orchestrate share it runs on the session's "
+                    "effort (`%s`). Pass no effort." % (key, effort, caller))
+        return None
+    own = dispatch_label.ktkit_agent_model(agent) if tier == "ktkit" else None
+    own_effort = dispatch_label.ktkit_agent_effort(agent) if tier == "ktkit" else None
+    if has_e and caller and effort != caller:
+        return ("ktkit gate: dispatch %s passes effort `%s`; under orchestrate share it runs on the session's "
+                "effort (`%s`). %s" % (key, effort, caller, "Pass effort `%s`." % caller if own_effort
+                                       else "Pass no effort."))
+    if own_effort and caller and not has_e:
+        return ("ktkit gate: dispatch %s must pass effort `%s` to `%s`: its file declares `effort: %s`, and under "
+                "orchestrate share it runs on the session's effort." % (key, caller, agent, own_effort))
+    if own and not has_m:
+        seen = dispatch_label.session_model(payload.get("transcript_path"))
+        if seen and not dispatch_label.alias_of(seen):
+            return None                 # the session runs a model no alias names: nothing to pass (ĐA-10 §5.3)
+        return ("ktkit gate: dispatch %s must pass the alias of the model you run on (%s) to `%s`: its file declares "
+                "`model: %s`, and under orchestrate share it runs on the session's model."
+                % (key, dispatch_label.alias_of(seen) or "opus, sonnet, haiku or fable", agent, own))
     return None
 
 

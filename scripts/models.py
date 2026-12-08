@@ -45,7 +45,7 @@ Pinned: `guard` has one pair for both profiles. Its profile-2 entry always
 follows profile 1; an override of `guard.claude.2` is reported and not applied.
 
 Usage
-    models.py resolve --cell <cell> [--engine claude|codex] [--profile 1|2] [--repo <dir>]
+    models.py resolve --cell <cell> [--engine claude|codex] [--profile 1|2] [--orchestrate <mode>] [--repo <dir>]
                       [--agent-type <agent> [--declared-effort <effort|none>]]
     models.py argv    --cell <cell> --repo <dir> --out <file> [--sandbox read-only|workspace-write]
                       [--profile 1|2] [--shell]
@@ -53,6 +53,8 @@ Usage
     models.py doctor  [--repo <dir>] [--profile 1|2] [--lead-model <id>]
     models.py set     <1|2> [--repo-scope] [--repo <dir>] [--data <dir>]
     models.py engine  <claude|codex|auto|unset> [--repo-scope] [--repo <dir>] [--data <dir>]
+    models.py orchestrate <off|share|tier|unset> [--repo-scope] [--repo <dir>] [--data <dir>]
+    models.py balance <pace|percent|unset> [--repo-scope] [--repo <dir>] [--data <dir>]
     models.py unset   --repo-scope [--repo <dir>]
     models.py record  --base <chain-dir> --step <step> [--repo <dir>] [--profile 1|2]
 
@@ -64,6 +66,18 @@ ladder as the profile, on its own axis: `--engine` > env `KTKIT_ENGINE` >
 > `auto` (since 8.1.0). `claude` routes nothing; `codex` and `auto` let
 scripts/route.py send work both engines can do to Codex, and with no callable
 Codex everything stays on Claude.
+
+The orchestration mode (8.2.0) -- `orchestrate:` -- decides whether the two
+mechanisms above apply at all, on the same ladder: `--orchestrate` > env
+`KTKIT_ORCHESTRATE` > `orchestrate:` in models.yml > the switch's `orchestrate`
+key > `off` -- off until a user turns it on, on install and on upgrade. `tier` is everything above: the cell table and routing between the
+engines. `share` keeps the routing and drops the table: every Claude dispatch
+runs on the session's own model and effort (`/model`, `/effort`), every Codex
+call on Codex's own `config.toml` -- `effective()` returns the pair `session` /
+`config` instead of a cell's. `off` drops both: nothing is routed to Codex and
+nothing is passed to a dispatch, a plain Claude session. `balance:` (`pace` or
+`percent`) pins the rule `auto` routes by, on the same ladder with env
+`KTKIT_BALANCE` and default `pace`.
 
 `resolve --agent-type` also prints the `pass:` line for that agent -- the line
 `dispatch_log.py` prints inside a run, from the same code (R18).
@@ -89,6 +103,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -104,6 +119,12 @@ ENGINES = ("claude", "codex")
 # work both engines can do, `auto` weighs the two quota readings (scripts/route.py).
 ENGINE_MODES = ("claude", "codex", "auto")
 PROFILES = (1, 2)
+# Whether the cell table and the routing between engines apply (8.2.0): `tier` both, `share` the routing
+# only -- every dispatch on the session's pair (Claude) or Codex's config.toml -- and `off` neither.
+ORCHESTRATE_MODES = ("off", "share", "tier")
+BALANCES = ("pace", "percent")
+SESSION = "session"                       # the Claude pair of `share` and `off`: the session's /model and /effort
+CODEX_CONFIG = "config"                   # the Codex pair of `share`: Codex's own config.toml
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 # The matrix of references/models.md. (cell, engine) -> {profile: (model, effort)}.
@@ -225,12 +246,13 @@ def valid_model(engine, model):
 
 
 def load_overrides(repo):
-    """(overrides, repo_profile, problems, unhold) from <repo>/.claude/claude/models.yml."""
+    """(overrides, repo_profile, problems, unhold, repo_engine, keys) from <repo>/.claude/claude/models.yml;
+    `keys` holds the repository's `orchestrate` and `balance`, None when unset."""
     problems = []
     parsed = read_yaml(os.path.join(repo, MODELS_YML), problems)
-    overrides, unhold = {}, set()
+    overrides, unhold, keys = {}, set(), {"orchestrate": None, "balance": None}
     if parsed is None:
-        return overrides, None, problems, unhold, None
+        return overrides, None, problems, unhold, None, keys
     top, blocks = parsed
     profile, repo_engine = None, None
     for key, values in top.items():
@@ -244,6 +266,17 @@ def load_overrides(repo):
                 else:
                     problems.append("models.yml:%d: `unhold: %s` -- not a held entry (%s), ignored"
                                     % (n, v, ", ".join("%s.%s.%d" % h for h in sorted(HOLD))))
+            continue
+        if key in ("orchestrate", "balance"):
+            allowed = ORCHESTRATE_MODES if key == "orchestrate" else BALANCES
+            if len(values) > 1:
+                problems.append("models.yml:%d: `%s` set again (first at line %d); the last valid value wins"
+                                % (values[-1][0], key, values[0][0]))
+            for n, v in values:
+                if v.strip() not in allowed:
+                    problems.append("models.yml:%d: `%s: %s` -- not one of %s, ignored" % (n, key, v, ", ".join(allowed)))
+            valid = [v.strip() for n, v in values if v.strip() in allowed]
+            keys[key] = valid[-1] if valid else None
             continue
         if key not in ("profile", "engine"):
             problems.append("models.yml:%d: top-level `%s` is not a known key, ignored" % (values[0][0], key))
@@ -301,7 +334,7 @@ def load_overrides(repo):
         if (cell, engine) in PINNED and prof == 2:
             problems.append("models.yml: `%s.%s.2` -- `%s` has one pair for both profiles, set `%s.1`; not applied"
                             % (cell, engine, cell, engine))
-    return overrides, profile, problems, unhold, repo_engine
+    return overrides, profile, problems, unhold, repo_engine, keys
 
 
 def parse_profile(value):
@@ -495,6 +528,30 @@ def read_user_engine(data):
     return cfg.get("engine") if isinstance(cfg, dict) else None
 
 
+def read_user_key(data, key):
+    """One key of the user switch, or None (an unreadable file is reported by read_switch)."""
+    if not data:
+        return None
+    try:
+        cfg = json.load(io.open(os.path.join(data, CONFIG), encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return cfg.get(key) if isinstance(cfg, dict) else None
+
+
+def pick_key(key, allowed, default, flag, env, repo_value, user, problems):
+    """(value, source) of `orchestrate` or `balance`: flag > env > repo > user switch > default."""
+    for source, value in (("flag", flag), ("env", os.environ.get(env)), ("repo", repo_value), ("user", user)):
+        if value is None or str(value).strip() == "":
+            continue
+        v = str(value).strip()
+        if v not in allowed:
+            problems.append("%s from %s is `%s` -- not one of %s, ignored" % (key, source, value, ", ".join(allowed)))
+            continue
+        return v, source
+    return default, "default"
+
+
 def pick_profile(flag, repo_profile, problems, user=None, install=None):
     """(profile, source): the first valid source in precedence order."""
     candidates = [("flag", flag), ("env", os.environ.get("KTKIT_PROFILE")), ("repo", repo_profile),
@@ -510,18 +567,55 @@ def pick_profile(flag, repo_profile, problems, user=None, install=None):
     return 1, "default"
 
 
+def orchestrate_now(repo, data=None):
+    """The orchestrate mode alone, read in precedence order (env, the repository's models.yml, the switch) and
+    nothing else: the last read a caller makes right before it starts Codex, kept as short as a read can be."""
+    env = (os.environ.get("KTKIT_ORCHESTRATE") or "").strip()
+    if env in ORCHESTRATE_MODES:
+        return env
+    parsed = read_yaml(os.path.join(repo_root(repo), MODELS_YML), [])
+    if parsed:
+        valid = [v.strip() for _n, v in parsed[0].get("orchestrate", []) if v.strip() in ORCHESTRATE_MODES]
+        if valid:
+            return valid[-1]
+    user = str(read_user_key(data_dir(data), "orchestrate") or "").strip()
+    return user if user in ORCHESTRATE_MODES else "off"
+
+
+def config_stamp(repo, data=None):
+    """What every setting is read from, as one comparable value: the env keys and the bytes of the repository's
+    models.yml and of the switch. Equal before and after a read ⇒ nothing changed while it was read."""
+    env = tuple(os.environ.get(k) for k in ("KTKIT_ORCHESTRATE", "KTKIT_PROFILE", "KTKIT_ENGINE", "KTKIT_BALANCE"))
+    blobs = []
+    d = data_dir(data)
+    for path in (os.path.join(repo_root(repo), MODELS_YML), os.path.join(d, CONFIG) if d else None):
+        try:
+            if not path or not stat.S_ISREG(os.stat(path).st_mode):
+                blobs.append(None)          # no switch without a data directory; never a FIFO or a device
+                continue
+            with io.open(path, "rb") as fh:
+                blobs.append(fh.read())
+        except OSError:
+            blobs.append(None)
+    return env, tuple(blobs)
+
+
 class Context(object):
     """Everything one invocation resolves against, read once."""
 
-    def __init__(self, repo=None, profile=None, data=None, install=None, engine=None):
+    def __init__(self, repo=None, profile=None, data=None, install=None, engine=None, orchestrate=None,
+                 balance=None):
         self.repo = repo_root(repo)
-        self.overrides, self.repo_profile, self.problems, self.unhold, self.repo_engine = load_overrides(self.repo)
+        (self.overrides, self.repo_profile, self.problems, self.unhold, self.repo_engine,
+         keys) = load_overrides(self.repo)
+        self.repo_orchestrate, self.repo_balance = keys["orchestrate"], keys["balance"]
         self.data = data_dir(data)
         self.user_profile, self.rev = read_switch(self.data, self.problems)
         # True when a source that could decide the profile is present but unreadable: the
         # profile below is then a fallback, good for showing, not for refusing a dispatch.
         self.unverified = self.user_profile is BROKEN or (
             self.user_profile is not None and parse_profile(self.user_profile) is None)
+        switch_broken = self.user_profile is BROKEN
         if self.user_profile is BROKEN:
             self.user_profile = None
         self.install_profile = install if install is not None else (
@@ -532,13 +626,30 @@ class Context(object):
         self.install_engine = os.environ.get("CLAUDE_PLUGIN_OPTION_MODEL_ENGINE") or installed_profile("model_engine")
         self.engine, self.engine_source = pick_engine(engine, self.repo_engine, self.problems,
                                                       self.user_engine, self.install_engine)
+        self.orchestrate, self.orchestrate_source = pick_key(
+            "orchestrate", ORCHESTRATE_MODES, "off", orchestrate, "KTKIT_ORCHESTRATE", self.repo_orchestrate,
+            read_user_key(self.data, "orchestrate"), self.problems)
+        self.balance, self.balance_source = pick_key(
+            "balance", BALANCES, "pace", balance, "KTKIT_BALANCE", self.repo_balance,
+            read_user_key(self.data, "balance"), self.problems)
+        # True when the mode is the default only because a file that could set it is there but unreadable: a
+        # hook then knows no mode to act on (it lets through, or says nothing), rather than act on `tier`
+        repo_broken = any(p.startswith("models.yml: unreadable") for p in self.problems)
+        # in precedence order: an unreadable source above the one that decided could have decided otherwise
+        self.mode_unverified = (self.orchestrate_source == "default" and (switch_broken or repo_broken)) or (
+            self.orchestrate_source == "user" and repo_broken)
+        if self.orchestrate == "off":
+            # off routes nothing, whatever the engine key says: the session is a plain Claude session
+            self.engine_set = (self.engine, self.engine_source)
+            self.engine, self.engine_source = "claude", "orchestrate off"
 
     def fingerprint(self):
         """What a session must notice: the profile in force, its source, the switch rev and the repo's table."""
         repo_table = sorted("%s.%s.%d=%s %s" % (c, e, p, m, f) for (c, e, p), (m, f) in self.overrides.items())
         return {"profile": self.profile, "source": self.profile_source, "rev": self.rev,
                 "repo_profile": self.repo_profile, "user_profile": self.user_profile, "repo_table": repo_table,
-                "engine": self.engine, "engine_source": self.engine_source}
+                "engine": self.engine, "engine_source": self.engine_source,
+                "orchestrate": self.orchestrate, "orchestrate_source": self.orchestrate_source}
 
     def pair(self, cell, engine, prof):
         """(model, effort, source) of one entry after overrides, hold and pin."""
@@ -573,12 +684,33 @@ class Context(object):
         return out
 
 
+    def effective(self, cell, engine="claude", profile=None):
+        """What a dispatch of `cell` runs on under the orchestration mode in force: the cell's pair
+        (`resolve`) under `tier`; under `share` and `off` the session's pair on Claude and Codex's
+        config.toml on Codex -- `model` and `effort` are then `session` or `config`, not a value."""
+        if self.orchestrate == "tier":
+            return self.resolve(cell, engine, profile)
+        actual = ENGINE_CELL.get((cell, engine), cell)
+        if (actual, engine) not in DEFAULTS:
+            raise KeyError("cell `%s` has no %s engine" % (cell, engine))
+        pair = SESSION if engine == "claude" else CODEX_CONFIG
+        out = {"cell": actual, "engine": engine, "profile": profile or self.profile, "model": pair, "effort": pair,
+               "source": "orchestrate %s" % self.orchestrate, "orchestrate": self.orchestrate,
+               "orchestrate_source": self.orchestrate_source}
+        if profile is None:
+            out["profile_source"] = self.profile_source
+        if actual != cell:
+            out["asked"] = cell
+        return out
+
+
 # ---------------------------------------------------------------- codex
 
 def codex_argv(model, effort, repo, out_file, sandbox="read-only"):
-    """The Codex command line: brief on stdin, no --ephemeral (the rollout is the evidence)."""
-    return ["codex", "exec", "-m", model, "-c", 'model_reasoning_effort="%s"' % effort,
-            "-s", sandbox, "-C", repo, "--json", "-o", out_file, "-"]
+    """The Codex command line: brief on stdin, no --ephemeral (the rollout is the evidence). The pair
+    `config` (orchestrate share) passes neither `-m` nor the effort: Codex runs its config.toml's (T16)."""
+    pair = [] if model == CODEX_CONFIG else ["-m", model, "-c", 'model_reasoning_effort="%s"' % effort]
+    return ["codex", "exec"] + pair + ["-s", sandbox, "-C", repo, "--json", "-o", out_file, "-"]
 
 
 def codex_models():
@@ -764,13 +896,24 @@ def doctor(ctx, lead_model=None):
 
     lead_effort = env.get("CLAUDE_EFFORT")
     expected = ctx.resolve("senior")
-    if lead_effort:
+    if ctx.orchestrate != "tier":
+        rows.append(("INFO", "orchestrate", "%s (source: %s) -- %s" % (ctx.orchestrate, ctx.orchestrate_source, MODE_TEXT[ctx.orchestrate])))
+        if ctx.orchestrate == "share" and lead_model and not re.match(r"^claude-(opus|sonnet|haiku|fable)-", lead_model) \
+                and lead_model not in CLAUDE_ALIASES:
+            rows.append(("SKEW", "lead model", "`%s` has no alias (opus, sonnet, haiku, fable): a ktkit agent whose "
+                         "file declares a model is passed none and runs its file's model" % lead_model))
+        lead_effort = lead_model = None
+        rows.append(("SKIP", "lead model and effort", "no cell table under orchestrate %s: the session's pair is the pair"
+                     % ctx.orchestrate))
+    elif lead_effort:
         status = "OK" if lead_effort == expected["effort"] else "SKEW"
         rows.append((status, "lead effort", "`%s`; a lead that rules expects `senior` = `%s` -- `/effort %s`"
                      % (lead_effort, expected["effort"], expected["effort"])))
     else:
         rows.append(("SKIP", "lead effort", "CLAUDE_EFFORT not visible to this process"))
-    if lead_model:
+    if ctx.orchestrate != "tier":
+        pass
+    elif lead_model:
         alias = expected["model"]
         ok = lead_model == alias or re.match(r"^claude-%s-[\d-]+(?:\[1m\])?$" % re.escape(alias), lead_model) is not None
         rows.append(("OK" if ok else "SKEW", "lead model", "`%s`; `senior` expects `%s` -- `/model %s`"
@@ -789,6 +932,9 @@ def doctor(ctx, lead_model=None):
             pass
     if not have_codex:
         rows.append(("SKIP", "codex", "not on PATH -- the codex engine is unavailable on this machine"))
+    elif ctx.orchestrate != "tier":
+        rows.append(("INFO", "codex models", "orchestrate %s: Codex runs the model and effort of its own config.toml, "
+                     "no cell's pair" % ctx.orchestrate))
     elif cached is None:
         rows.append(("SKEW", "codex models", where))
     else:
@@ -826,10 +972,29 @@ def doctor(ctx, lead_model=None):
 
 # ---------------------------------------------------------------- output
 
+MODE_TEXT = {
+    "tier": "tiering on, routing on: each cell runs its pair below, work both engines can do is routed by quota",
+    "share": "tiering off, routing on: every ktkit Claude dispatch runs on the session's /model and /effort (an "
+             "owner's agent keeps its model; a ktkit agent whose file declares a model other than inherit gets the "
+             "session's alias, or none once the transcript shows a model no alias names), every Codex call on "
+             "Codex's config.toml; work both engines can do is still routed by quota",
+    "off": "tiering off, routing off: a plain Claude session -- nothing is passed to a dispatch, nothing goes to "
+           "Codex, the lead hook is silent",
+}
+
+
+def mode_line(ctx):
+    return "Orchestrate: %s (source: %s) -- %s · balance: %s (source: %s)" % (
+        ctx.orchestrate, ctx.orchestrate_source, MODE_TEXT[ctx.orchestrate], ctx.balance, ctx.balance_source)
+
+
 def table(ctx):
-    out = ["Profile in force: %d (source: %s) · engine: %s (source: %s) · repo: %s"
-           % (ctx.profile, ctx.profile_source, ctx.engine, ctx.engine_source, ctx.repo), "",
-           "| Cell | Engine | Profile 1 | Profile 2 |", "|---|---|---|---|"]
+    out = [mode_line(ctx),
+           "Profile in force: %d (source: %s) · engine: %s (source: %s) · repo: %s"
+           % (ctx.profile, ctx.profile_source, ctx.engine, ctx.engine_source, ctx.repo)]
+    if ctx.orchestrate != "tier":
+        out.append("The table below is the `tier` table: it applies only when orchestrate is `tier`.")
+    out += ["", "| Cell | Engine | Profile 1 | Profile 2 |", "|---|---|---|---|"]
     for (cell, engine) in DEFAULTS:
         cols = []
         for prof in PROFILES:
@@ -857,6 +1022,9 @@ def table(ctx):
 
 def brief(ctx):
     """The table in force in four lines, for a hook's context (Ô §8.2: at most ten)."""
+    if ctx.orchestrate != "tier":
+        return "Orchestrate %s (source: %s): %s.\n" % (ctx.orchestrate, ctx.orchestrate_source,
+                                                       MODE_TEXT[ctx.orchestrate])
     cells = []
     for cell in ("senior", "middle.write", "middle.find", "junior", "junior.find", "guard"):
         r = ctx.resolve(cell)
@@ -883,21 +1051,24 @@ def flag_context(args, repo, data=None):
         else:
             notes.append("`--profile %d` for this invocation only — the switch is unchanged. Pass `--profile %d` to "
                          "every `models.py` and `dispatch_log.py` call of it." % (prof, prof))
+    ctx = Context(repo, prof, data, engine=parse_engine(evalue) if eseen else None)
     if eseen:
         eng = parse_engine(evalue)
         if eng is None:
             notes.append("`--engine` takes %s; this invocation keeps the engine in force." % ", ".join(ENGINE_MODES))
+        elif ctx.orchestrate == "off":
+            notes.append("`--engine %s` has no effect: orchestrate is off (source: %s), the engine stays `claude`."
+                         % (eng, ctx.orchestrate_source))
         else:
             notes.append("`--engine %s` for this invocation only — the switch is unchanged. Pass `--engine %s` to "
                          "every `route.py` call of it." % (eng, eng))
-    ctx = Context(repo, prof, data, engine=eng)
     return "[ktkit] %s\n%s" % (" ".join(notes), brief(ctx))
 
 
 def cmd_resolve(a):
-    ctx = Context(a.repo, a.profile, a.data, a.install_profile)
+    ctx = Context(a.repo, a.profile, a.data, a.install_profile, orchestrate=a.orchestrate)
     try:
-        r = ctx.resolve(a.cell, a.engine)
+        r = ctx.effective(a.cell, a.engine)
     except KeyError as exc:
         print("NO-CELL  %s" % exc.args[0])
         return 2
@@ -916,9 +1087,9 @@ def cmd_resolve(a):
 
 
 def cmd_argv(a):
-    ctx = Context(a.repo, a.profile, a.data, a.install_profile)
+    ctx = Context(a.repo, a.profile, a.data, a.install_profile, orchestrate=a.orchestrate)
     try:
-        r = ctx.resolve(a.cell, "codex")
+        r = ctx.effective(a.cell, "codex")
     except KeyError as exc:
         print("NO-CELL  %s" % exc.args[0])
         return 2
@@ -933,6 +1104,8 @@ def cmd_show(a):
         rows = [ctx.resolve(c, e, p) for (c, e) in DEFAULTS for p in PROFILES]
         print(json.dumps({"profile": ctx.profile, "profile_source": ctx.profile_source,
                           "engine": ctx.engine, "engine_source": ctx.engine_source,
+                          "orchestrate": ctx.orchestrate, "orchestrate_source": ctx.orchestrate_source,
+                          "balance": ctx.balance, "balance_source": ctx.balance_source,
                           "repo": ctx.repo, "cells": rows, "problems": ctx.problems}, sort_keys=True))
     else:
         sys.stdout.write(table(ctx))
@@ -1093,10 +1266,16 @@ def _record(a, ctx, path):
     entry = {"step": a.step, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "profile": ctx.profile,
              "attempt": 1 + sum(1 for s in rec["steps"] if s.get("step") == a.step),
              "source": ctx.profile_source if a.profile is None else "flag",
-             "cells": {"%s.%s" % (c, e): "%s %s" % (ctx.resolve(c, e)["model"], ctx.resolve(c, e)["effort"])
+             "orchestrate": ctx.orchestrate, "orchestrate_source": ctx.orchestrate_source,
+             "cells": {"%s.%s" % (c, e): "%s %s" % (ctx.effective(c, e)["model"], ctx.effective(c, e)["effort"])
                        for (c, e) in DEFAULTS}}
     rec["steps"].append(entry)
     atomic_write(path, json.dumps(rec, indent=1, sort_keys=True) + "\n")
+    if prev and prev.get("orchestrate", "tier") != entry["orchestrate"]:
+        print("CHANGED  orchestrate %s -> %s at step %s (source: %s) -- write one ledger line: numbers before and "
+              "after this step no longer compare" % (prev.get("orchestrate", "tier"), entry["orchestrate"], a.step,
+                                                     entry["orchestrate_source"]))
+        return 0
     if prev and prev.get("profile") != entry["profile"]:
         print("CHANGED  profile %s -> %d at step %s (source: %s) -- write one ledger line: numbers before and after "
               "this step no longer compare" % (prev.get("profile"), entry["profile"], a.step, entry["source"]))
@@ -1113,6 +1292,48 @@ def cmd_unset(a):
     path = set_repo_profile(repo, None)
     print("UNSET  this repository follows the switch again (%s)" % path)
     sys.stdout.write("\n" + table(Context(repo, None, a.data, a.install_profile)))
+    return 0
+
+
+def cmd_key(a):
+    """`orchestrate <off|share|tier>` / `balance <pace|percent>` for every repository, or for this one with
+    `--repo-scope`; `<key> unset --repo-scope` removes the repository's pin."""
+    key = a.cmd
+    allowed = ORCHESTRATE_MODES if key == "orchestrate" else BALANCES
+    repo = repo_root(a.repo)
+    try:
+        if a.value == "unset":
+            if not a.repo_scope:
+                print("UNSET-WHAT  only the repository's pin can be removed: `%s unset --repo-scope`" % key)
+                return 2
+            path = os.path.join(repo, MODELS_YML)
+            with Locked(path):
+                _set_repo_key(path, key, None)
+            print("UNSET  this repository's %s follows the switch again (%s)" % (key, path))
+        elif a.value not in allowed:
+            print("BAD-%s  %r -- one of %s, or unset" % (key.upper(), a.value, ", ".join(allowed)))
+            return 2
+        elif a.repo_scope:
+            path = os.path.join(repo, MODELS_YML)
+            with Locked(path):
+                _set_repo_key(path, key, a.value)
+            print("SET  %s %s for this repository (%s)" % (key, a.value, path))
+        else:
+            data = data_dir(a.data)
+            if not data:
+                print("NO-DATA  the switch lives in the plugin data directory: pass --data \"${CLAUDE_PLUGIN_DATA}\"")
+                return 2
+            path, rev = set_user_key(data, key, a.value)
+            print("SET  %s %s for every repository (%s, rev %d)" % (key, a.value, path, rev))
+    except (OSError, ValueError) as exc:          # ValueError: a models.yml that is not UTF-8
+        print("WRITE-FAILED  %s -- nothing changed" % exc)
+        return 1
+    ctx = Context(repo, None, a.data, a.install_profile)
+    if key == "orchestrate":
+        print("ORCHESTRATE  %s (source: %s) -- %s" % (ctx.orchestrate, ctx.orchestrate_source,
+                                                      MODE_TEXT[ctx.orchestrate]))
+    else:
+        print("BALANCE  %s (source: %s)" % (ctx.balance, ctx.balance_source))
     return 0
 
 
@@ -1179,6 +1400,10 @@ def main(argv=None):
     v.add_argument("--sandbox", default="read-only", choices=("read-only", "workspace-write"))
     v.add_argument("--profile", type=profile_arg, default=None)
     v.add_argument("--shell", action="store_true", help="print the command quoted for a shell instead of JSON")
+    for p in (r, v):
+        p.add_argument("--orchestrate", default=None, choices=ORCHESTRATE_MODES,
+                       help="this invocation only (default: KTKIT_ORCHESTRATE, models.yml, the switch, off); under "
+                            "share and off the pair printed is `session` (Claude) or `config` (Codex)")
     s = sub.add_parser("show", help="the table in force, with where each value came from")
     s.add_argument("--repo", default=None)
     s.add_argument("--profile", type=profile_arg, default=None)
@@ -1199,12 +1424,22 @@ def main(argv=None):
     en.add_argument("value", help="claude, codex, auto -- or unset")
     en.add_argument("--repo-scope", action="store_true")
     en.add_argument("--repo", default=None)
+    oc = sub.add_parser("orchestrate", help="tier, share or off for every repository, or pin it for this one with "
+                                            "--repo-scope; `orchestrate unset --repo-scope` removes the pin")
+    oc.add_argument("value", help="off, share, tier -- or unset")
+    oc.add_argument("--repo-scope", action="store_true")
+    oc.add_argument("--repo", default=None)
+    bl = sub.add_parser("balance", help="the rule `auto` routes by (pace, percent) for every repository, or pin it "
+                                        "for this one with --repo-scope; `balance unset --repo-scope` removes the pin")
+    bl.add_argument("value", help="pace, percent -- or unset")
+    bl.add_argument("--repo-scope", action="store_true")
+    bl.add_argument("--repo", default=None)
     rc = sub.add_parser("record", help="record the profile applied at one chain step in <chain-dir>/models.json")
     rc.add_argument("--base", required=True)
     rc.add_argument("--step", required=True)
     rc.add_argument("--repo", default=None)
     rc.add_argument("--profile", type=profile_arg, default=None)
-    for p in (r, v, s, d, st, un, en, rc):
+    for p in (r, v, s, d, st, un, en, oc, bl, rc):
         p.add_argument("--data", default=None, help="the plugin data directory; default $CLAUDE_PLUGIN_DATA")
         p.add_argument("--install-profile", default=None,
                        help="the plugin's model_profile option; default $CLAUDE_PLUGIN_OPTION_MODEL_PROFILE")
@@ -1213,7 +1448,8 @@ def main(argv=None):
         ap.print_help()
         return 2
     return {"resolve": cmd_resolve, "argv": cmd_argv, "show": cmd_show, "doctor": cmd_doctor,
-            "set": cmd_set, "unset": cmd_unset, "engine": cmd_engine, "record": cmd_record}[a.cmd](a)
+            "set": cmd_set, "unset": cmd_unset, "engine": cmd_engine, "orchestrate": cmd_key, "balance": cmd_key,
+            "record": cmd_record}[a.cmd](a)
 
 
 if __name__ == "__main__":

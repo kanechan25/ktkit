@@ -6,7 +6,7 @@ A Codex call never loads ktkit's skills, so its role travels inside the brief
 resolver reply that `agents.py check-reply` would refuse -- would turn a
 working answer into UNPARSEABLE, silently.
 
-  RC1  seven contracts under codex/skills/, each under 60 lines, frontmatter name = directory, a description
+  RC1  eight contracts under codex/skills/, each under 60 lines, frontmatter name = directory, a description
   RC2  the reply format comes before the rules in every contract
   RC3  one source: the resolver's three lines are agents/escalation-resolver.md's, byte for byte, and
        the worker's checkpoint rules are skills/chain/references/execution.md's
@@ -35,11 +35,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import route  # noqa: E402
 
+# These checks exercise the cell table: orchestrate is `off` by default since 8.2.0, so they pin `tier`.
+os.environ["KTKIT_ORCHESTRATE"] = "tier"
+
 ROUTE = os.path.join(ROOT, "scripts", "route.py")
 DLOG = os.path.join(ROOT, "scripts", "dispatch_log.py")
 COST = os.path.join(ROOT, "scripts", "cost_log.py")
-ROLES = ("worker", "bulk-edit", "reviewer", "critic", "resolver", "translate")
-DROP = ("KTKIT_PROFILE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE", "CODEX_HOME")
+ROLES = ("worker", "bulk-edit", "reviewer", "critic", "resolver", "translate", "analyst")
+DROP = ("KTKIT_BALANCE", "KTKIT_PROFILE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE", "CODEX_HOME")
 ISOLATED_CONFIG = tempfile.mkdtemp(prefix="ktkit-config-")
 
 failures = []
@@ -90,6 +93,11 @@ VALID = {
                  "EXTRA-QUESTIONS: 2 more were passed; dispatch them separately"],
     "translate": ["TRANSLATED: docs/a.ja.md — 40 lines — kept: 12 technical tokens",
                   "TRANSLATED: docs/with space.md — 3 lines — kept: 0 technical tokens"],
+    "analyst": ["SUMMARY: the 500s start one minute after the deploy\nFINDING: first 500 at 10:02 — logs/app.log:120\n"
+                "FINDING: the deploy ran at 10:01 — cmd: git log -1 --format=%ci => 2026-12-08 10:01:00 +0900\n"
+                "ANALYST: DONE — rows: 2",
+                "ANALYST: DONE — rows: 0",
+                "ANALYST: BLOCKED — missing: the log path — the brief names no log"],
 }
 INVALID = {
     "worker": ["Done! I changed a.py.", "DONE: T1 — files: a.py — verify: FAIL", "DONE: T1 — files: a.py — verify: PASS\nI also tidied b.py",
@@ -102,6 +110,11 @@ INVALID = {
                  'RESOLVED: demo — config.txt:1 — "name = demo"\nI also checked the README.',
                  "EXTERNAL: x — the answer depends on it because y\n- a.py:1 extra"],
     "translate": ["Here is the translation:"],
+    "analyst": ["FINDING: the deploy caused it\nANALYST: DONE — rows: 1",
+                "FINDING: x — a.py:3\nANALYST: DONE — rows: 2",
+                "FINDING: x — a.py:3",
+                "I read the logs.\nANALYST: DONE — rows: 0",
+                "ANALYST: BLOCKED — missing: logs"],
 }
 
 

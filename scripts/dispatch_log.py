@@ -312,7 +312,7 @@ def main(argv=None):
                 return 2
         ctx = models.Context(a.repo, prof, a.data)
         try:
-            resolved = ctx.resolve(a.cell, a.engine)
+            resolved = ctx.effective(a.cell, a.engine)
         except KeyError as exc:
             print("NO-CELL  %s" % exc.args[0])
             return 2
@@ -321,13 +321,15 @@ def main(argv=None):
                     "configured": {"model": resolved["model"], "effort": resolved["effort"],
                                    "source": resolved["source"]},
                     "task": a.task, "attempt": a.attempt, "slot": a.slot, "repo": ctx.repo, "data": ctx.data,
-                    "require": a.engine == "claude"})
+                    "orchestrate": ctx.orchestrate, "require": a.engine == "claude"})
         if a.escalated_from:
             row["escalated_from"] = a.escalated_from
         label = "ktkit-cell: %s key=%s run=%s" % (resolved["cell"], key, os.path.realpath(a.base))
         if a.engine == "codex":
             label += ("\npass: nothing to the Agent tool -- engine codex: the model and effort travel in the "
-                      "`codex exec` command `route.py one` prints (%s · %s)" % (resolved["model"], resolved["effort"]))
+                      "`codex exec` command `route.py one` prints (%s)" % (
+                          "Codex's config.toml, orchestrate %s" % ctx.orchestrate if resolved["model"] == "config"
+                          else "%s · %s" % (resolved["model"], resolved["effort"])))
         else:
             label += "\n" + pass_line(a.base, a.agent_type or a.agent, resolved)
         if not append(a.base, row, unique_key=key):

@@ -7,7 +7,7 @@
     {
       "name": "ktkit",
       "source": "./",
-      "description": "ktkit's six role contracts as Codex skills: worker, bulk-edit, reviewer, critic, resolver, translate."
+      "description": "ktkit's eight role contracts as Codex skills: worker, bulk-edit, reviewer, critic, resolver, translate, reader, analyst."
     }
   ]
 }

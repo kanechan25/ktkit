@@ -44,6 +44,9 @@ SCRIPT = os.path.join(ROOT, "scripts", "models.py")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import models  # noqa: E402
 
+# These checks exercise the cell table: orchestrate is `off` by default since 8.2.0, so they pin `tier`.
+os.environ["KTKIT_ORCHESTRATE"] = "tier"
+
 failures = []
 ISOLATED_CONFIG = __import__("tempfile").mkdtemp(prefix="ktkit-config-")
 ENV_KEYS = ("KTKIT_PROFILE", "CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_PLUGIN_DATA",
@@ -302,7 +305,8 @@ def main():
         os.makedirs(os.path.join(bin_dir, "codex"))       # a directory called codex is not an executable
         clean_repo = os.path.join(tmp, "clean")
         os.makedirs(clean_repo)
-        base_env = {"PATH": bin_dir + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "HOME": home}
+        base_env = {"PATH": bin_dir + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "HOME": home,
+                    "KTKIT_ORCHESTRATE": "tier"}
         rc, out = run("doctor", "--repo", clean_repo, env=dict(base_env), clean=True)
         check("M11 a clean environment exits 0", rc == 0, out)
         check("M11 a directory named codex is not Codex", "SKIP  codex" in out, out)

@@ -187,9 +187,161 @@ def agent_tier(run, agent):
     return "owner", "unknown"
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FRONT_KEY = re.compile(r"^([A-Za-z_][\w-]*):\s*(.*?)\s*$")
+SESSION_MODEL = re.compile(r"^claude-(opus|sonnet|haiku|fable)-")
+
+
+ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r",
+           "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028",
+           "P": "\u2029"}
+HEX = {"x": 2, "u": 4, "U": 8}
+
+
+def unescape(body):
+    """The text of a double-quoted YAML scalar, escape by escape; None for an escape YAML does not define."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        k = body[i + 1:i + 2]
+        if k in HEX:
+            digits = body[i + 2:i + 2 + HEX[k]]
+            if len(digits) != HEX[k] or not re.match(r"^[0-9A-Fa-f]+$", digits) or int(digits, 16) > 0x10FFFF:
+                return None
+            code = int(digits, 16)
+            i += 2 + HEX[k]
+            if 0xD800 <= code <= 0xDBFF and body[i:i + 2] == "\\u" and re.match(r"^[Dd][C-Fc-f][0-9A-Fa-f]{2}$",
+                                                                                 body[i + 2:i + 6]):
+                code = 0x10000 + ((code - 0xD800) << 10) + (int(body[i + 2:i + 6], 16) - 0xDC00)
+                i += 6                                    # a JSON-style surrogate pair: one character
+            elif 0xD800 <= code <= 0xDFFF:
+                return None                               # a lone surrogate is no character
+            out.append(chr(code))
+            continue
+        if k not in ESCAPES:
+            return None
+        out.append(ESCAPES[k])
+        i += 2
+    return "".join(out)
+
+
+def scalar(raw):
+    """A YAML scalar as an agent file writes it, or None when it is not one: plain (a ` #` comment removed),
+    double-quoted (backslash escapes) or single-quoted (`''` for a quote); after a closing quote only a comment."""
+    if raw[:1] not in ("'", '"'):
+        return re.sub(r"\s+#.*$", "", raw).strip()
+    q, i, out = raw[0], 1, []
+    if q == '"':
+        # a double-quoted scalar ends at the first unescaped quote; its escapes are YAML's, one by one
+        m = re.match(r'^"((?:[^"\\]|\\.)*)"(.*)$', raw)
+        if not m or not re.match(r"^\s*(#.*)?$", m.group(2)):
+            return None
+        return unescape(m.group(1))
+    while i < len(raw):
+        c = raw[i]
+        if c == q:
+            if q == "'" and raw[i + 1:i + 2] == "'":
+                out.append("'")
+                i += 2
+                continue
+            return "".join(out) if re.match(r"^\s*(#.*)?$", raw[i + 1:]) else None
+        out.append(c)
+        i += 1
+    return None                                       # an unclosed quote
+
+
+def ktkit_front(agent):
+    """The top-level scalar keys of a ktkit agent's frontmatter (`ktkit:<name>` -> agents/<name>.md), or {}.
+    Only a block closed by `---` counts; a comment after ` #` and one pair of matching quotes are removed."""
+    name = agent.split(":", 1)[1] if isinstance(agent, str) and agent.startswith("ktkit:") else None
+    if not name or not re.match(r"^[A-Za-z0-9_-]+$", name):
+        return {}
+    text = read_capped(os.path.join(ROOT, "agents", name + ".md"), 64 * 1024)
+    lines = (text or "").split("\n")
+    if not lines or lines[0].strip() != "---" or "---" not in [l.strip() for l in lines[1:]]:
+        return {}
+    out = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        m = FRONT_KEY.match(line)                     # top level only: an indented key belongs to another
+        if not m:
+            continue
+        value = scalar(m.group(2))
+        if value is not None:
+            out[m.group(1)] = value
+    return out
+
+
+def ktkit_agent_model(agent):
+    """The `model:` a ktkit agent's own file declares, or None for none and `inherit`. Under orchestrate share
+    such an agent is passed the session's model, or its file's model would win over the session's (T14)."""
+    m = ktkit_front(agent).get("model")
+    return None if not m or m == "inherit" else m
+
+
+def ktkit_agent_effort(agent):
+    """The `effort:` a ktkit agent's own file declares, or None. Under orchestrate share it is overridden with
+    the session's effort, or the file's effort would stand (Claude Code: the call's effort wins over the file's)."""
+    return ktkit_front(agent).get("effort") or None
+
+
+def session_model(transcript, limit=4 * 1024 * 1024):
+    """The model id of the newest real assistant entry of the session's transcript, or None when there is none.
+    That entry precedes the call being checked: right after a model switch it may still name the old model (T15),
+    so it is evidence of the alias to name in a message, never grounds to refuse a model."""
+    if not isinstance(transcript, str) or not os.path.isabs(transcript):
+        return None
+    text = read_capped(transcript, limit, tail=True)
+    for line in reversed((text or "").splitlines()):
+        if '"assistant"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        msg = entry.get("message")
+        if entry.get("type") != "assistant" or not isinstance(msg, dict) or not isinstance(msg.get("model"), str):
+            continue
+        if msg["model"].startswith("<"):            # `<synthetic>`: written by the harness, not a model's turn
+            continue
+        return msg["model"]
+    return None
+
+
+def alias_of(model_id):
+    """`opus`, `sonnet`, `haiku` or `fable` for a model id, else None (an id no alias names)."""
+    m = SESSION_MODEL.match(model_id or "")
+    return m.group(1) if m else None
+
+
 def pass_text(tier, declared, agent, resolved):
     """The `pass:` line: which of the cell's pair the Agent call carries (R18), decided here once."""
     m, e = resolved["model"], resolved["effort"]
+    if m == "session":
+        if resolved.get("orchestrate") == "off":
+            return "pass: nothing (orchestrate off: a plain dispatch, the session's own defaults)"
+        own = ktkit_agent_model(agent) if tier == "ktkit" else None
+        own_effort = ktkit_agent_effort(agent) if tier == "ktkit" else None
+        if own or own_effort:
+            parts = []
+            if own:
+                parts.append("model=<the alias of the model you run on: opus, sonnet, haiku or fable; none when "
+                             "it has no alias>")
+            if own_effort:
+                parts.append("effort=<your session's effort level -- the gate names it when you pass another>")
+            return ("pass: %s (orchestrate share: `%s` declares %s, and the session's pair replaces it%s)"
+                    % (", ".join(parts), agent, " and ".join("`%s: %s`" % kv for kv in (("model", own), ("effort",
+                       own_effort)) if kv[1]), "" if own_effort else "; its effort then follows the session's"))
+        if tier in ("ktkit", "builtin"):
+            return "pass: nothing (orchestrate share: the session's model and effort carry over)"
+        return "pass: nothing (orchestrate share: `%s` keeps its owner's model; no cell effort)" % agent
     if tier in ("ktkit", "builtin"):
         return "pass: model=%s effort=%s" % (m, e)
     if declared == "unknown":

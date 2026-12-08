@@ -2,7 +2,7 @@
 """`route.py plan` sends work to Claude or Codex by the class of the action, the agent ladder and the quota,
 and never sends a `pin` action to Codex.
 
-  T1   the class table covers A01-A24, and references/models.md "Classes" says the same as route.py
+  T1   the class table covers A01-A25, and references/models.md "Classes" says the same as route.py
   T2   no `pin` action goes to Codex, in any mode, under any reading
   T3   mode `claude` routes everything to Claude; Codex not callable or `out` -> Claude with the reason
   T4   the agent ladder comes first: a map agent stays on Claude; a strong match stays on Claude in mode codex;
@@ -30,6 +30,7 @@ and never sends a `pin` action to Codex.
        tie, odd fields
   T21  audit G13-G17: A09 with its A08, stale probes, passed tasks, one spelling per file, bad attempts, skipped
        judgements, author conflicts, `test: none` reasons, fallback inputs, the quota lock
+  T29 pace (8.2.0): the side further behind an even spend takes the work; --balance percent keeps 8.1.0
   T28 no callable Codex: quota unread, all Claude; a reset Claude window never decides
   T27 identity locks, own agent file, A19 out of the auto spill rule, BLOCKED and stream quota fallbacks
   T26 wave routing: a docs-review/spec-recon reader may go to Codex read-only with its agent file; judges never
@@ -53,10 +54,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import route  # noqa: E402
 
+# These checks exercise the cell table: orchestrate is `off` by default since 8.2.0, so they pin `tier`.
+os.environ["KTKIT_ORCHESTRATE"] = "tier"
+
 ROUTE = os.path.join(ROOT, "scripts", "route.py")
 MODELS = os.path.join(ROOT, "scripts", "models.py")
 COST = os.path.join(ROOT, "scripts", "cost_log.py")
-DROP = ("KTKIT_PROFILE", "KTKIT_ENGINE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE",
+DROP = ("KTKIT_BALANCE", "KTKIT_PROFILE", "KTKIT_ENGINE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE",
         "CLAUDE_PLUGIN_OPTION_MODEL_ENGINE")
 ISOLATED_CONFIG = tempfile.mkdtemp(prefix="ktkit-config-")
 failures = []
@@ -129,7 +133,7 @@ def main():
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="route-"))
     try:
         # T1
-        codes = ["A%02d" % i for i in range(1, 25)]
+        codes = ["A%02d" % i for i in range(1, 26)]
         check("T1 every action has a class", sorted(route.CLASSES) == codes, sorted(route.CLASSES))
         md = io.open(os.path.join(ROOT, "references", "models.md"), encoding="utf-8").read()
         sec = md[md.index("## Classes"):]
@@ -709,6 +713,89 @@ def main():
         finally:
             route.subprocess.run = real_run
         check("T28 a Claude window already reset is not the reading", cr["percent"] == 21.0, cr)
+
+        # T29 -- 8.2.0 pace: with both sides ok, the side further behind an even spend of its window takes the
+        # work, a tie goes to Codex; --balance percent keeps 8.1.0; a reading without its window falls back
+        import time as _time
+
+        def paced_reading(cpct, cleft, xpct, xleft):
+            return {"claude": {"state": "OK", "percent": cpct, "kind": "session", "minutes": cleft},
+                    "codex": {"state": "OK", "percent": xpct, "window_minutes": 10080,
+                              "resets_at": _time.time() + xleft * 60}}
+        r29 = Run(tmp, "t29", [("T01", W(files="src/a.py")), ("Q1", W(action="A02", level=""))])
+        # Claude 20% with 270 of 300 minutes left: +10; Codex 30% half way through its week: -20
+        rows, _rc, out = r29.plan(paced_reading(20, 270, 30, 5040), engine="auto")
+        check("T29 pace: Codex behind its even spend takes the share task though its percent is higher",
+              rows["T01"]["engine"] == "codex" and "by pace" in rows["T01"]["reason"]
+              and rows["T01"].get("codex_pace") == -20.0, out)
+        check("T29 pace: a read-only spill follows the same rule", rows["Q1"]["engine"] == "codex", out)
+        rows, _rc, out = r29.plan(paced_reading(20, 60, 30, 9000), engine="auto")
+        check("T29 pace: Claude further behind keeps the work", rows["T01"]["engine"] == "claude"
+              and rows["Q1"]["engine"] == "claude", out)
+        rows, _rc, out = r29.plan(paced_reading(20, 270, 30, 5040), "--balance", "percent", engine="auto")
+        check("T29 --balance percent keeps the 8.1.0 rule", rows["T01"]["engine"] == "claude"
+              and "by pace" not in rows["T01"]["reason"], out)
+        rows, _rc, out = r29.plan(reading(20, 30), engine="auto")
+        check("T29 a reading without its window falls back to the percent rule",
+              "by pace" not in rows["T01"]["reason"] and rows["T01"].get("codex_pace") is None, out)
+        rows, _rc, out = r29.plan(paced_reading(50, 150, 75, 5040), engine="auto")
+        check("T29 pace never overrides a tight side", rows["T01"]["engine"] == "claude", out)
+        # Claude 50% with 150 of 300 left: 0.0; Codex 50% half way through its week: 0.0 -- a tie goes to Codex
+        rows, _rc, out = r29.plan(paced_reading(50, 150, 50, 5040), engine="auto")
+        check("T29 pace: a tie goes to Codex", rows["T01"]["engine"] == "codex" and "by pace" in rows["T01"]["reason"],
+              out)
+        # Codex far behind its pace but tight: the lock wins
+        rows, _rc, out = r29.plan(paced_reading(60, 270, 75, 200), engine="auto")
+        check("T29 pace never moves work onto a tight side", rows["T01"]["engine"] == "claude"
+              and rows["T01"].get("codex_pace") < rows["T01"].get("claude_pace"), out)
+        half = paced_reading(20, 270, 30, 5040)
+        del half["claude"]["minutes"]
+        rows, _rc, out = r29.plan(half, engine="auto")
+        check("T29 one missing field on one side falls back to the percent rule",
+              rows["T01"].get("claude_pace") is None and "by pace" not in rows["T01"]["reason"], out)
+        stale = paced_reading(20, 270, 30, -1)
+        rows, _rc, out = r29.plan(stale, engine="auto")
+        check("T29 a Codex window already reset is not a reading: unknown, never a pace",
+              rows["T01"].get("codex_state") == "unknown" and rows["T01"].get("codex_pace") is None, out)
+        gone = paced_reading(99, -1, 5, 5040)
+        rows, _rc, out = r29.plan(gone, engine="auto")
+        check("T29 a Claude window already reset never decides out", rows["T01"].get("claude_state") == "ok"
+              and rows["T01"]["engine"] != "wind-down", out)
+        rc, out, err = run(ROUTE, "plan", "--base", r29.base, "--group", "g1", "--readings",
+                           os.path.join(r29.base, "readings-1.json"), "--codex-callable", "yes", "--repo", r29.repo,
+                           KTKIT_BALANCE="typo")
+        check("T29 a misspelt KTKIT_BALANCE is refused", rc == 2 and "BAD-BALANCE" in out, out + err)
+        r29b = Run(tmp, "t29b", [("T01", W(files="src/a.py")),
+                                 ("T02", W(action="A09", pairs_with="T01", files="src/b.py",
+                                           attempts=[{"n": 1, "cell": "junior", "profile": 1, "verdict": "gate-fail",
+                                                     "engine": "claude"}]))])
+        rows, _rc, out = r29b.plan(paced_reading(20, 270, 30, 5040), engine="auto")
+        check("T29 an A09 retrying on Claude keeps Claude though its A08 goes to Codex",
+              rows["T01"]["engine"] == "codex" and rows["T02"]["engine"] == "claude", out)
+        nan = paced_reading(20, 270, 30, 5040)
+        nan["claude"]["minutes"] = float("nan")
+        rows, _rc, out = r29.plan(nan, engine="auto")
+        check("T29 a non-finite reading field gives no pace", rows["T01"].get("claude_pace") is None
+              and "nan" not in rows["T01"]["reason"], out)
+        old = {"claude": {"state": "OK", "percent": 95, "kind": "session", "minutes": -2},
+               "codex": {"state": "OK", "percent": 40, "window_minutes": 10080, "resets_at": _time.time() + 3600}}
+        rows, _rc, out = r29.plan(old, "--balance", "percent", engine="auto")
+        check("T29 an expired percent never decides, in either balance", rows["T01"].get("claude_pct") is None, out)
+        r29c = Run(tmp, "t29c", [("T01", W(files="src/a.py", level="senior",
+                                           attempts=[{"n": 1, "cell": "junior", "profile": 1, "verdict": "gate-fail",
+                                                      "engine": "codex"}]))])
+        rows, _rc, out = r29c.plan(paced_reading(20, 270, 30, 5040), engine="auto")
+        check("T29 an older lower attempt never takes a senior item below its level",
+              rows["T01"]["cell"] == "senior" and rows["T01"]["engine"] == "claude", out)
+        fails = [{"n": i, "cell": "junior", "profile": 1, "verdict": "gate-fail", "engine": "claude"} for i in (1, 2)]
+        r29d = Run(tmp, "t29d", [("T01", W(files="src/a.py")),
+                                 ("T02", W(action="A09", pairs_with="T01", files="src/b.py", attempts=fails))])
+        rows, _rc, out = r29d.plan(paced_reading(20, 270, 30, 5040), engine="auto")
+        check("T29 an A09 raised after two failures is not pulled to its A08's engine",
+              rows["T02"]["engine"] == "claude" and rows["T01"]["engine"] == "codex", out)
+        check("T29 pace helpers", route.window_minutes({"kind": "weekly_all"}, "claude") == 10080.0
+              and route.pace_of({"state": "OK", "percent": 26, "kind": "weekly_all", "minutes": 8064}, "claude") == 6.0
+              and route.pace_of({"state": "OK", "percent": 26}, "claude") is None)
 
         # T23 -- the A09 pairing never overrides a lock, and pairs only with an A08 (sync audit round 3, F1/F2)
         r23 = Run(tmp, "t23", [("T01", W(files="src/a.py")),

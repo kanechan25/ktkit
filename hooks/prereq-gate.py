@@ -82,7 +82,8 @@ SPECKIT_SKILLS = ("chain", "cr-delta", "feat-req-specs", "feat-req-plan", "feat-
 # prerequisite and is not doing spec-driven work.
 # `codex-setup` runs one stdlib script that installs nothing without --apply and
 # calls no other skill: setup for the Codex side, like `config` for this one.
-EXEMPT = ("help", "quota-handoff", "config", "codex-setup")
+# `lead` runs plugin scripts and dispatches subagents; it invokes no other skill.
+EXEMPT = ("help", "quota-handoff", "config", "codex-setup", "lead")
 
 PREFIX = "ktkit:"
 

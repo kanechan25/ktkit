@@ -19,9 +19,11 @@ profile, attempt, and `role file:` when the repository has its own role -- a
     route.py plan  --base <chain-dir> --group <g> [--engine claude|codex|auto] [--profile 1|2]
                    [--tight <pct>] [--margin <points>] [--wind-down <pct>] [--after-probe]
                    [--readings <json file>] [--codex-callable auto|yes|no] [--repo <dir>] [--data <dir>]
-                   [--tasks <task file>] [--transport o] [--keep-open] [--challenge]
+                   [--tasks <task file>] [--transport o] [--keep-open] [--challenge] [--balance pace|percent]
     route.py fallback --base <chain-dir> --task <id> --exit <status> [--group <g>] [--attempt <n>] [--key <key>]
                    [--role <role>] [--reply-file <file>] [--stderr-file <file>] [--no-diff] [--read-only]
+    route.py run   --base <chain-dir> --group <g> --briefs <dir> [--tasks <task file>] [--only <t,...>]
+                   [--parallel <n>] [--timeout <s>] [--remote <r> --branch <b>] [--repo <dir>] [--data <dir>]
     route.py vcs   --repo <dir> --snapshot [--remote <r> --branch <b>]
     route.py vcs   --repo <dir> --since <sha> [--started <epoch>] [--remote <r> --branch <b> --remote-sha <sha>]
                    [--ignore <sha> ...]
@@ -34,6 +36,14 @@ it routes nothing and no skill calls it. Each decision is appended to
 `<chain-dir>/route.jsonl`; `cost_log.py render` reports them.
 
 `fallback` records and prints the 9.8 contract's answer after one Codex call.
+`run` (8.2.0) does, for every `codex` line of a group's latest plan, what the lead
+did in six commands: register (`dispatch_log.py`), compose (`one --decision`),
+snapshot a writer, call `codex exec` (up to `--parallel` at once, writers in the
+plan's `after` order), record (`cost_log.py codex`), rule (`fallback`) and check
+a writer (`vcs`) -- then prints one JSON line per task: `outcome` `stands`,
+`claude` (rerun it once on Claude with the verdict's `claude_cell` and
+`claude_agent`), `paused`, `not-run` or `already-run`. A quota refusal stops
+the lines not yet started. It must run outside the Bash sandbox, like any call.
 `vcs` is the lead-side evidence a worker committed or pushed: it prints
 `VIOLATION` (exit 1) when HEAD moved past `--since`, or the remote ref moved.
 
@@ -77,6 +87,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -92,6 +103,7 @@ ROLES = {
     "resolver": ("junior.find", "read-only"),
     "translate": ("middle.write", "workspace-write"),
     "reader": ("middle.find", "read-only"),
+    "analyst": ("middle.find", "read-only"),
 }
 # The agents of the docs-review and spec-recon waves that only read and return rows with citations: one of them
 # may run on Codex as `reader`, its own agent file carried as the role file (8.1.0). Every judge on `senior`,
@@ -143,6 +155,11 @@ FINDING = re.compile(r"\AFINDING:\s+(HIGH|MEDIUM|LOW)%s(%s)%s.+\Z" % (D, CITE, D
 VERDICT = re.compile(r"\AVERDICT:\s+(?:APPROVE|CHANGES%s(\d+) findings)\Z" % D)
 READER_DONE = re.compile(r"\AREADER:\s+DONE%srows:\s+\d+\Z" % D)
 READER_BLOCKED = re.compile(r"\AREADER:\s+BLOCKED%smissing:\s+.+%s.+\Z" % (D, D))
+ANALYST_DONE = re.compile(r"\AANALYST:\s+DONE%srows:\s+(\d+)\Z" % D)
+ANALYST_BLOCKED = re.compile(r"\AANALYST:\s+BLOCKED%smissing:\s+.+%s.+\Z" % (D, D))
+PATHLINE = r"[^\s,]+:\d+(?:-\d+)?"
+ANALYST_FINDING = re.compile(r"\AFINDING:\s+\S.*?%s(?:%s(?:,\s*%s)*|cmd:\s+\S.*?\s=>\s+\S.*)\Z" % (D, PATHLINE, PATHLINE))
+ANALYST_MAX = 40
 CRITIC = (re.compile(r"\AOBJECTION:\s+.+%s.+\Z" % D), re.compile(r"\AALTERNATIVE:\s+.+\Z"),
           re.compile(r"\AWRONG-IF:\s+.+\Z"), re.compile(r"\AVERDICT:\s+(?:UPHOLD|OVERTURN|UNDECIDED)\Z"))
 
@@ -249,6 +266,19 @@ def check(role, reply):
             return False
         rows = int(re.search(r"rows:\s+(\d+)", lines[-1]).group(1))
         return rows == 0 or any(re.search(r"\S:\d+", l) for l in lines[:-1])
+    if role == "analyst":
+        # An optional SUMMARY first, then FINDING lines that each cite a path:line or a command's output,
+        # then the closing line; `rows` counts the findings. BLOCKED is well-formed but no result.
+        if len(lines) == 1 and ANALYST_BLOCKED.match(lines[0]):
+            return True
+        m = ANALYST_DONE.match(lines[-1])
+        body = lines[:-1]
+        if body and body[0].startswith("SUMMARY:"):
+            if not body[0][len("SUMMARY:"):].strip():
+                return False
+            body = body[1:]
+        return bool(m) and all(ANALYST_FINDING.match(l) for l in body) and int(m.group(1)) == len(body) \
+            and len(body) <= ANALYST_MAX
     if not REPLY[role].match(lines[0]):
         return False
     rest = lines[1:]
@@ -345,9 +375,13 @@ def cmd_one(a):
         if gone:
             print("MISSING-SLOT  %s -- complete the brief before handing it to any worker" % ", ".join(gone))
             return 2
-    ctx = models.Context(a.repo, a.profile, a.data)
+    ctx = models.Context(a.repo, a.profile, a.data, orchestrate=None if row else a.orchestrate)
+    if row and ctx.orchestrate != (row.get("orchestrate") or "tier"):
+        print("MODE-CHANGED  the plan was made under orchestrate %s; orchestrate is now %s (source: %s) -- plan the "
+              "group again" % (row.get("orchestrate") or "tier", ctx.orchestrate, ctx.orchestrate_source))
+        return 2
     try:
-        r = ctx.resolve(cell, "codex")
+        r = ctx.effective(cell, "codex")
     except KeyError as exc:
         print("NO-CELL  %s" % exc.args[0])
         return 2
@@ -452,10 +486,14 @@ def cmd_show(a):
     c = claude_reading()
     q = codex_quota.read()
     ctx = models.Context(a.repo, None, a.data, engine=a.engine)
-    out = {"mode": ctx.engine, "mode_source": ctx.engine_source, "claude": c, "codex": q}
+    out = {"mode": ctx.engine, "mode_source": ctx.engine_source, "claude": c, "codex": q,
+           "orchestrate": ctx.orchestrate, "orchestrate_source": ctx.orchestrate_source,
+           "balance": ctx.balance, "balance_source": ctx.balance_source}
     if a.json:
         print(json.dumps(out, sort_keys=True))
         return 0
+    print("Orchestrate: %s (source: %s) · balance: %s (source: %s)" % (ctx.orchestrate, ctx.orchestrate_source,
+                                                                      ctx.balance, ctx.balance_source))
     print("Engine mode: %s (source: %s)%s" % (ctx.engine, ctx.engine_source,
                                               " -- nothing is routed to Codex" if ctx.engine == "claude" else ""))
     for name, r in (("Claude", c), ("Codex", q)):
@@ -476,15 +514,16 @@ CLASSES = {
     "A01": "script", "A02": "spill", "A03": "spill", "A04": "pin", "A05": "pin", "A06": "pin", "A07": "pin",
     "A08": "share", "A09": "share", "A10": "script", "A11": "pin", "A12": "cross", "A13": "share", "A14": "pin",
     "A15": "pin", "A16": "pin", "A17": "pin", "A18": "pin", "A19": "spill", "A20": "pin", "A21": "share",
-    "A22": "pin", "A23": "session", "A24": "cross",
+    "A22": "pin", "A23": "session", "A24": "cross", "A25": "share",
 }
 # The Codex role contract that carries each action, and whether it only reads.
 ACTION_ROLE = {"A02": "resolver", "A03": "resolver", "A08": "worker", "A09": "worker", "A13": "worker",
-               "A21": "bulk-edit", "A19": "translate", "A12": "reviewer", "A22": "critic", "A24": "critic"}
-READ_ONLY = {"A02", "A03", "A12", "A22", "A24"}
+               "A21": "bulk-edit", "A19": "translate", "A12": "reviewer", "A22": "critic", "A24": "critic",
+               "A25": "analyst"}
+READ_ONLY = {"A02", "A03", "A12", "A22", "A24", "A25"}
 # The Claude cell of an action that is not a worker's (ĐP §5: a lookup is `junior.find`, a survey `middle.find`).
 ACTION_CELL = {"A02": "junior.find", "A03": "middle.find", "A12": "senior", "A22": "senior", "A24": "senior",
-               "A19": "middle.write"}
+               "A19": "middle.write", "A25": "middle.find"}
 LEVEL_CELL = {"junior": "junior", "middle": "middle.write", "senior": "senior"}
 RAISE = {"junior": "middle.write", "middle.write": "senior", "middle": "senior"}
 FAIL = ("gate-fail", "guard-violation")
@@ -590,7 +629,7 @@ def problems_of(fields):
     import models
     out = []
     if fields.get("action") and fields["action"] not in CLASSES:
-        out.append("action `%s` is not one of A01-A24" % fields["action"])
+        out.append("action `%s` is not one of A01-A25" % fields["action"])
     if fields.get("cell") and fields["cell"] not in models.CELLS:
         out.append("cell `%s` is not a cell" % fields["cell"])
     if fields.get("level") and fields["level"] not in LEVEL_CELL:
@@ -620,19 +659,32 @@ def base_cell(fields):
     return LEVEL_CELL.get(fields.get("level") or "junior", "junior")
 
 
-def current_cell(fields, profile):
+CELL_RANK = {"junior.find": 0, "junior": 0, "middle.find": 1, "middle.write": 1, "middle": 1, "senior": 2}
+
+
+SHARE_CEILING = 3
+
+
+def current_cell(fields, profile, share=False):
     """The cell the next attempt runs on, counting only the attempts made on `profile`: the level's cell,
     raised after two failures on one cell; None past the `senior` ceiling. Attempts of another profile stay
-    in the record and do not count (a rerun on another profile starts again at the level's cell)."""
-    cell = base_cell(fields)
+    in the record and do not count (a rerun on another profile starts again at the level's cell).
+
+    Under orchestrate share (8.2.0) there is no table to climb: `level` and `cell` are not read, the cell is
+    the action's (it only names the role and what it may write), and the task ends after SHARE_CEILING
+    failures, whatever profile they ran on -- without the table the profile decides nothing."""
     here = [a for a in fields.get("attempts") or [] if str(a.get("profile")) == str(profile)]
+    if share:
+        fails = [a for a in fields.get("attempts") or [] if a.get("verdict") in FAIL]
+        return None if len(fails) >= SHARE_CEILING else base_cell({"action": fields.get("action")})
+    cell = base_cell(fields)
     if fields.get("cell"):
         # An explicit cell is the caller's schedule (the BUG lane's attempt 3 on `senior`): never raised here;
         # two failures on it in this profile end the task only when it is `senior`.
         fails = [a for a in here if a.get("cell") == fields["cell"] and a.get("verdict") in FAIL]
         return None if fields["cell"] == "senior" and len(fails) >= 2 else fields["cell"]
-    if here and here[-1].get("cell"):
-        cell = here[-1]["cell"]             # the cell this profile's attempts had reached
+    if here and here[-1].get("cell") and CELL_RANK.get(here[-1]["cell"], 0) >= CELL_RANK.get(cell, 0):
+        cell = here[-1]["cell"]             # the cell this profile's attempts had reached -- never below the level
     while True:
         fails = [a for a in here if a.get("cell") == cell and a.get("verdict") in FAIL]
         if len(fails) < 2:
@@ -642,11 +694,36 @@ def current_cell(fields, profile):
             return None
 
 
+def finite_number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def fresh(reading, side, now=None):
+    """A reading made safe before any rule reads it: non-finite numbers dropped, and an `OK` reading whose
+    window has already reset marked `STALE` -- its percent describes a window that is over."""
+    r = dict(reading) if isinstance(reading, dict) else {}
+    for k in ("percent", "minutes", "resets_at", "window_minutes"):
+        if k in r and not finite_number(r[k]):
+            r[k] = None
+    now = now if now is not None else time.time()
+    left = r.get("minutes") if side == "claude" else (
+        (r["resets_at"] - now) / 60.0 if finite_number(r.get("resets_at")) else None)
+    if r.get("state") == "OK" and left is not None and left <= 0:
+        r.update(state="STALE", last_percent=r.get("percent"), percent=None)
+    return r
+
+
 def quota_state(reading, side, tight, wind_down, callable_=True):
     """(state, note): ok / tight / out for Claude; ok / tight / out / unknown for Codex."""
     r = reading if isinstance(reading, dict) else {}
     pct = r.get("percent")
     number = isinstance(pct, (int, float)) and not isinstance(pct, bool) and pct == pct
+    reset = (r.get("minutes") if side == "claude" else
+             ((r.get("resets_at") - time.time()) / 60.0 if isinstance(r.get("resets_at"), (int, float))
+              and not isinstance(r.get("resets_at"), bool) else None))
+    if isinstance(reset, (int, float)) and not isinstance(reset, bool) and reset <= 0 and r.get("state") == "OK":
+        # a reading whose window has already reset (a readings file, a cached payload) says nothing of now
+        r = dict(r, state="STALE")
     if side == "claude":
         if r.get("state") != "OK" or not number:
             return "ok", "Claude reading %s -- treated as ok; the wind-down gate still watches" % (r.get("state") or "SKIP")
@@ -786,7 +863,51 @@ def read_jsonl(path):
     return out
 
 
-def share_engine(mode, cs, xs, cpct, xpct, margin, prev):
+def window_minutes(reading, side):
+    """The length of the window a reading's percent belongs to, in minutes, or None."""
+    r = reading if isinstance(reading, dict) else {}
+    if side == "codex":
+        m = r.get("window_minutes")
+        return float(m) if isinstance(m, (int, float)) and not isinstance(m, bool) and m > 0 else None
+    kind = r.get("kind").lower() if isinstance(r.get("kind"), str) else ""
+    if "session" in kind or "five_hour" in kind:
+        return 300.0
+    if kind.startswith("weekly") or "seven_day" in kind:
+        return 10080.0
+    return None
+
+
+def pace_of(reading, side, now=None):
+    """How far ahead of an even spend a side is, in points: its percent minus the share of its window already
+    gone. Negative is room the window will lose at its reset. None when the reading lacks a number, a window
+    length or a reset time (8.2.0)."""
+    pct = pct_of(reading)
+    length = window_minutes(reading, side)
+    r = reading if isinstance(reading, dict) else {}
+    if side == "codex":
+        at = r.get("resets_at")
+        left = (at - (now if now is not None else time.time())) / 60.0 \
+            if isinstance(at, (int, float)) and not isinstance(at, bool) else None
+    else:
+        left = r.get("minutes") if isinstance(r.get("minutes"), (int, float)) and not isinstance(r.get("minutes"), bool) \
+            else None
+    if pct is None or length is None or left is None or left <= 0:
+        return None                          # a window already reset is history, never a pace
+    gone = min(max(1.0 - left / length, 0.0), 1.0)
+    return round(pct - 100.0 * gone, 1)
+
+
+def paced(o):
+    """(engine, reason) by pace when `--balance pace` and both paces are known, else None: the side further
+    behind an even spend takes the work; a tie goes to Codex, whose unused quota is lost at its reset."""
+    if o.get("balance") != "pace" or o.get("cpace") is None or o.get("xpace") is None:
+        return None
+    engine = "codex" if o["xpace"] <= o["cpace"] else "claude"
+    return engine, "both ok, by pace: Claude %+.1f, Codex %+.1f points against an even spend -- %s" % (
+        o["cpace"], o["xpace"], engine)
+
+
+def share_engine(mode, cs, xs, cpct, xpct, margin, prev, o=None):
     """(engine, reason) for a `share` task once both states are known (ĐP §6.3 and §10 step 9)."""
     if mode == "codex":
         return ("codex", "mode codex, Codex ok") if xs == "ok" else ("claude", "mode codex, Codex %s" % xs)
@@ -798,6 +919,9 @@ def share_engine(mode, cs, xs, cpct, xpct, margin, prev):
         if cpct is not None and xpct is not None and xpct < cpct:
             return "codex", "both tight, Codex lower (%s%% < %s%%)" % (xpct, cpct)
         return "claude", "both tight, Claude lower or equal -- no margin"
+    by_pace = paced(o or {})
+    if by_pace:
+        return by_pace
     if cpct is None or xpct is None:
         return (prev or "claude"), "both ok, one side has no number -- %s" % ("the previous group's engine" if prev else "claude")
     if abs(cpct - xpct) < margin:
@@ -905,6 +1029,9 @@ def decide(tid, fields, o):
     """One routing decision before the probe step, in ĐP §10's order. `o` holds the group's snapshot."""
     action = fields.get("action") or "A08"
     fields = dict(fields, _id=tid)
+    if (o.get("orchestrate") or "tier") != "tier":
+        # no table: a `level` or `cell` written anyway is not read, so it is not checked either
+        fields = {k: v for k, v in fields.items() if k not in ("level", "cell")}
     out = {"task": tid, "action": action, "group": o["group"]}
     if fields.get("role") == "reader":
         out["role"] = "reader"
@@ -925,8 +1052,18 @@ def decide(tid, fields, o):
     if fields.get("mode") == "inline" or fields.get("executor") == "trivial":
         return dict(out, engine="inline", reason="the lead works it inline: no dispatch")
     atts = fields.get("attempts") or []
-    here = [a for a in atts if str(a.get("profile")) == str(o["profile"])]
-    cell = current_cell(fields, o["profile"])
+    mode = o.get("orchestrate") or "tier"
+    share = mode == "share"
+    # without the table the profile decides nothing: every attempt counts, whatever profile it ran on
+    here = list(atts) if mode != "tier" else [a for a in atts if str(a.get("profile")) == str(o["profile"])]
+    if mode == "off":
+        out["cell"] = base_cell({"action": action})
+        return dict(out, engine="claude", reason="orchestrate off: a plain Claude session", locked=True,
+                    agent=fields.get("agent") or "general-purpose", agent_source=fields.get("agent_source") or "default")
+    cell = current_cell(fields, o["profile"], share)
+    if cell is None and share:
+        return dict(out, engine="stop", reason="%d failures under orchestrate share -- no table to climb; the lead "
+                    "decides what comes next" % SHARE_CEILING)
     if cell is None:
         return dict(out, engine="stop", reason="two failures on `senior` in profile %s -- the ceiling; never a cell of another profile (R10)" % o["profile"])
     out["cell"] = cell
@@ -975,18 +1112,28 @@ def decide(tid, fields, o):
     if cell == "senior":
         return dict(out, engine="claude", reason="cell senior runs on claude", locked=True, **claude)
     mate_now = (o.get("tasks") or {}).get(fields.get("pairs_with") or "") or {}
-    own_lock = fields.get("agent_source") == "map" or (fields.get("agent_strength") == "strong"
-                                                          and fields.get("agent_source") not in (None, "default"))
-    if action == "A09" and fields.get("pairs_with") and not own_lock \
+    own_lock = fields.get("agent_source") == "map" or (strength == "strong" and source != "default"
+                                                          and agent != "general-purpose")
+    if action == "A09" and fields.get("pairs_with") and not own_lock and not here \
             and (mate_now.get("action") or "A08") == "A08":
         paired = o["routes"].get((o["group"], fields["pairs_with"]))
+        ran = [x for x in mate_now.get("attempts") or [] if x.get("engine")]
+        if ran:
+            # the A08 has run: the A09 follows the engine it really ran on, not an older plan of it
+            old = paired if paired and paired.get("action") == "A08" else {}
+            same = old.get("engine") == ran[-1]["engine"]
+            paired = dict(old, action="A08", engine=ran[-1]["engine"],
+                          role_file=ran[-1].get("role_file") or (old.get("role_file") if same else None))
+        if paired and paired.get("engine") == "codex" and o["xs"] != "ok":
+            paired = None                       # Codex not ok now (unknown, tight, out): the rules below decide
         if paired and paired.get("action") == "A08" and paired.get("engine") in ("claude", "codex"):
             return dict(out, engine=paired["engine"], reason="A09 goes with the A08 of %s" % fields["pairs_with"],
                         **(claude if paired["engine"] == "claude" else {"role_file": paired.get("role_file")}))
     # 2s. a task with an attempt on this profile keeps its binding
     if last:
         prev_engine = last.get("engine") or "claude"
-        raised = last.get("cell") and last.get("cell") != cell
+        # under share a cell names a role, never a level: a Codex `junior` and a Claude `junior.find` are one task
+        raised = not share and last.get("cell") and last.get("cell") != cell
         if not raised:
             if prev_engine == "codex":
                 return dict(out, engine="codex", reason="retry keeps the engine of attempt %s" % last.get("n"),
@@ -1033,14 +1180,19 @@ def decide(tid, fields, o):
     if klass == "spill":
         if o["xs"] == "ok" and (o["mode"] == "codex" or o["cs"] == "tight"):
             return dict(out, engine="codex", reason="spill: Codex ok and %s" % ("mode codex" if o["mode"] == "codex" else "Claude tight"))
-        # auto, both ok: a read-only spill goes to Codex when its pressure is lower by more than the margin,
-        # the same rule a share task follows -- the lookups are where most dispatches are.
+        # auto, both ok: a read-only spill goes where a share task would -- by pace (8.2.0), else to Codex when
+        # its pressure is lower by more than the margin. The lookups are where most dispatches are.
+        if action in READ_ONLY and o["mode"] == "auto" and o["xs"] == "ok" and o["cs"] == "ok":
+            by_pace = paced(o)
+            if by_pace:
+                return dict(out, engine=by_pace[0], reason="spill: " + by_pace[1],
+                            **(claude if by_pace[0] == "claude" else {}))
         if action in READ_ONLY and o["mode"] == "auto" and o["xs"] == "ok" and o["cs"] == "ok" and o["cpct"] is not None \
                 and o["xpct"] is not None and o["cpct"] - o["xpct"] >= o["margin"]:
             return dict(out, engine="codex", reason="spill: both ok, Codex lower by %s points (Claude %s%%, Codex %s%%)"
                         % (o["cpct"] - o["xpct"], o["cpct"], o["xpct"]))
         return dict(out, engine="claude", reason="spill stays home: Claude %s, Codex %s" % (o["cs"], o["xs"]), **claude)
-    engine, why = share_engine(o["mode"], o["cs"], o["xs"], o["cpct"], o["xpct"], o["margin"], o["prev"])
+    engine, why = share_engine(o["mode"], o["cs"], o["xs"], o["cpct"], o["xpct"], o["margin"], o["prev"], o)
     return dict(out, engine=engine, reason=why, **(claude if engine == "claude" else {}))
 
 
@@ -1069,9 +1221,9 @@ def finish(row, o):
         return row
     claude_cell = row["cell"]
     try:
-        r = o["ctx"].resolve(row["cell"], eng)
+        r = o["ctx"].effective(row["cell"], eng)
     except KeyError:
-        r = o["ctx"].resolve(row["cell"], "claude")
+        r = o["ctx"].effective(row["cell"], "claude")
         row.update(engine="claude", reason=row["reason"] + "; cell has no codex pair")
         eng = "claude"
     row.update(model=r["model"], effort=r["effort"], profile=r["profile"], cell=r["cell"],
@@ -1095,7 +1247,7 @@ def finish(row, o):
     stem = os.path.join(o["base"], "codex-%s-a%s" % (row["task"], row["attempt"]))
     row.update(role=role, key="%s-a%s" % (row["task"], row["attempt"]), last=stem + ".last", stream=stem + ".jsonl")
     # a reader runs beside the rest of its wave; other read-only work is short and runs in the foreground
-    row.update(transport="x", run="background" if role == "reader" or not read_only else "foreground",
+    row.update(transport="x", run="background" if role in ("reader", "analyst") or not read_only else "foreground",
                sandbox="read-only" if read_only else "workspace-write",
                argv=models.codex_argv(r["model"], r["effort"], o["ctx"].repo, row["last"],
                                       "read-only" if read_only else "workspace-write"))
@@ -1125,6 +1277,7 @@ def orca_transport(rows, o):
     group that may run in parallel (files known and disjoint), at least two of them, and Orca reachable.
     At most ORCA_BATCH start in one turn (`wave`); a later wave starts after the earlier one reported.
     Outside Orca they stay on `x`, saying why. Read-only work never goes to `o` (ĐP §8.1, F6)."""
+    import models
     if o["transport"] != "o":
         return
     cands = [r for r in rows if r.get("engine") == "codex" and not r.get("read_only") and r.get("parallel")]
@@ -1138,9 +1291,10 @@ def orca_transport(rows, o):
         return
     for i, r in enumerate(cands):
         brief = r["last"][:-len(".last")] + ".brief.md"
+        pair = [] if r["model"] == models.CODEX_CONFIG else ["--model", r["model"], "--effort", r["effort"]]
         argv = [os.environ.get("ORCA_CLI_COMMAND") or "orca", "orchestration", "worker-start", "--environment", "local",
-                "--agent", "codex", "--spec-file", brief, "--worktree", "current", "--model", r["model"],
-                "--effort", r["effort"], "--task-title", "%s %s" % (r["key"], r["action"]), "--json", "--full"]
+                "--agent", "codex", "--spec-file", brief, "--worktree", "current"] + pair + [
+                "--task-title", "%s %s" % (r["key"], r["action"]), "--json", "--full"]
         if o.get("keep_open"):
             argv.append("--keep-open")
         r.update(transport="o", brief_file=brief, orca_argv=argv, wave=i // ORCA_BATCH + 1,
@@ -1184,8 +1338,22 @@ def cmd_plan(a):
     group = [t for t in order if tasks[t].get("parallel_group") == a.group]
     if not group:
         print("NO-TASKS  no task of group %s in %s" % (a.group, a.tasks or os.path.join(a.base, "execution.yml")))
+        try:
+            mode = models.Context(a.repo, a.profile, a.data)
+            # an empty plan still supersedes the group's older one: `route.py run` never runs its lines
+            with io.open(os.path.join(a.base, "route.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"kind": "plan", "group": a.group, "tasks": [], "at": time.strftime(
+                    "%Y-%m-%dT%H:%M:%S"), "planned_epoch": time.time(), "plan_id": "%s-%s" % (
+                    time.strftime("%Y%m%dT%H%M%S"), os.urandom(3).hex()), "orchestrate": mode.orchestrate,
+                    "orchestrate_source": mode.orchestrate_source}, sort_keys=True) + "\n")
+        except OSError:
+            pass
         return 2
-    ctx = models.Context(a.repo, a.profile, a.data, engine=a.engine)
+    ctx = models.Context(a.repo, a.profile, a.data, engine=a.engine, balance=a.balance)
+    env_balance = (os.environ.get("KTKIT_BALANCE") or "").strip()
+    if a.balance is None and env_balance and env_balance not in models.BALANCES and ctx.orchestrate != "off":
+        print("BAD-BALANCE  `%s` (from KTKIT_BALANCE) -- pace or percent" % env_balance)
+        return 2
     if a.readings:
         # A readings file that is empty, unreadable or of the wrong shape is no reading at all: SKIP on both
         # sides -- Claude's is read as ok, Codex's as unknown (RB19) -- never a traceback.
@@ -1204,6 +1372,7 @@ def cmd_plan(a):
         # Availability first: with no callable Codex its quota is never read, and nothing below leaves Claude.
         c = claude_reading()
         q = codex_quota.read() if ok else {"state": "SKIP", "reason": "Codex not callable: %s" % why_callable}
+    c, q = fresh(c, "claude"), fresh(q, "codex")
     cs, cnote = quota_state(c, "claude", a.tight, a.wind_down)
     xs, xnote = quota_state(q, "codex", a.tight, a.wind_down, ok)
     if not ok:
@@ -1217,17 +1386,22 @@ def cmd_plan(a):
     # The group's probe is spent once planned. A probe task with a recorded attempt is routed like any task
     # (its retry keeps Codex); one with none never ran -- it is the probe again and the rest still wait.
     unrun = [r["task"] for r in probe_rows if r.get("task") in tasks and not tasks[r["task"]].get("attempts")]
-    # A task whose last attempt on this profile passed is finished: nothing to dispatch again.
-    probed = {t for t in group if any(str(x.get("profile")) == str(ctx.profile) for x in tasks[t].get("attempts") or [])
-              and [x for x in tasks[t]["attempts"] if str(x.get("profile")) == str(ctx.profile)][-1].get("verdict") == "pass"}
+    # A task whose last attempt on this profile passed is finished: nothing to dispatch again. Without the table
+    # (orchestrate share) the profile decides nothing, so the last attempt on any profile counts.
+    on_profile = (lambda x: True) if ctx.orchestrate != "tier" else (lambda x: str(x.get("profile")) == str(ctx.profile))
+    probed = {t for t in group if [x for x in tasks[t].get("attempts") or [] if on_profile(x)]
+              and [x for x in tasks[t]["attempts"] if on_profile(x)][-1].get("verdict") == "pass"}
+    # A lead's list (`/ktkit:lead`) marks an item finished by its status: never dispatched again.
+    closed = {t for t in group if tasks[t].get("status") in ("done", "dropped")}
     after_probe = a.after_probe or bool(probe_rows)
     o = {"group": a.group, "mode": ctx.engine, "cs": cs, "xs": xs, "cnote": cnote, "xnote": xnote,
          "cpct": pct_of(c), "xpct": pct_of(q), "profile": ctx.profile, "repo": ctx.repo, "routes": routes,
-         "margin": a.margin, "prev": previous_group_engine(a.base, a.group), "ctx": ctx, "base": os.path.abspath(a.base),
+         "margin": a.margin, "prev": previous_group_engine(a.base, a.group),
+         "balance": ctx.balance, "orchestrate": ctx.orchestrate, "cpace": pace_of(c, "claude"), "xpace": pace_of(q, "codex"), "ctx": ctx, "base": os.path.abspath(a.base),
          "transport": a.transport or "x", "orca": orca_reachable() if a.transport == "o" else False,
          "keep_open": a.keep_open, "challenge": a.challenge, "tasks": tasks,
          "attempt": lambda t: len(tasks[t].get("attempts") or []) + 1}
-    pending = [t for t in group if t not in probed]
+    pending = [t for t in group if t not in probed and t not in closed]
     rows = [decide(t, tasks[t], o) for t in pending]
     probe = None if after_probe else pick_probe(rows, tasks)
     if unrun and not a.after_probe:
@@ -1262,14 +1436,17 @@ def cmd_plan(a):
         # cell, the map file and a strong agent match are locks the pairing never overrides.
         # An A08 that is this plan's probe goes alone: its A09 waits on hold like the rest of the group.
         if r.get("action") == "A09" and mate is not None and mate.get("action") == "A08" and not r.get("locked") \
-                and not mate.get("probe") and not r.get("probe") \
-                and mate.get("engine") in ("claude", "codex", "hold") and r.get("engine") in ("claude", "codex", "hold"):
+                and not r.get("sticky") and not mate.get("probe") and not r.get("probe") \
+                and not [x for x in tasks[r["task"]].get("attempts") or [] if str(x.get("profile")) == str(ctx.profile)] \
+                and mate.get("engine") in ("claude", "codex", "hold") and r.get("engine") in ("claude", "codex", "hold") \
+                and not (mate.get("engine") == "codex" and xs != "ok"):
+            same = r.get("engine") == mate["engine"]
             r.update(engine=mate["engine"], reason="A09 goes with the A08 of %s, decided in this plan" % mate["task"])
             for k in ("agent", "agent_source", "role_file", "held_engine", "hold"):
-                if k in mate:
+                if k in mate and mate[k] is not None:
                     r[k] = mate[k]
-                else:
-                    r.pop(k, None)
+                elif not (k == "role_file" and same and r.get(k)):
+                    r.pop(k, None)            # a role file the A09 already holds on the same engine is kept
     for r in rows:
         r.pop("locked", None)
     root = os.path.realpath(ctx.repo)
@@ -1277,20 +1454,43 @@ def cmd_plan(a):
     for r in rows:
         finish(r, o)
         r.update(mode=ctx.engine, mode_source=ctx.engine_source, claude_state=cs, codex_state=xs,
-                 claude_pct=o["cpct"], codex_pct=o["xpct"], notes=[n for n in (cnote, xnote) if n])
+                 claude_pct=o["cpct"], codex_pct=o["xpct"], claude_pace=o["cpace"], codex_pace=o["xpace"],
+                 balance=ctx.balance, balance_source=ctx.balance_source, orchestrate=ctx.orchestrate,
+                 orchestrate_source=ctx.orchestrate_source, notes=[n for n in (cnote, xnote) if n])
     sequence(rows, files_by_task)
+    for r in rows:
+        # An item's own `after` (a lead's list, an earlier group) is kept beside the writers' order.
+        own = [d.strip() for d in (tasks[r["task"]].get("after") or "").split(",") if d.strip()]
+        if own and r.get("engine") in ("claude", "codex"):
+            r["after"] = sorted(set(r.get("after") or []) | set(own))
+            r["parallel"] = False
     orca_transport(rows, o)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    # One id per plan: `route.py run` runs only the rows of the group's latest plan, never an older row of a
+    # task the new plan left out or found done.
+    now = time.time()
+    plan_id = "%s-%s" % (time.strftime("%Y%m%dT%H%M%S"), os.urandom(3).hex())
+    for r in rows:
+        r.update(plan_id=plan_id, planned_epoch=now)
     path = os.path.join(a.base, "route.jsonl")
     try:
         with io.open(path, "a", encoding="utf-8") as fh:
+            # one marker per plan, even when every task of the group is finished: `run` never falls back
+            # to an older plan's lines
+            fh.write(json.dumps({"kind": "plan", "group": a.group, "plan_id": plan_id, "planned_epoch": now,
+                                 "at": stamp, "tasks": [r["task"] for r in rows], "orchestrate": ctx.orchestrate,
+                                 "orchestrate_source": ctx.orchestrate_source}, sort_keys=True) + "\n")
             for r in rows:
                 fh.write(json.dumps(dict(r, kind="route", at=stamp), sort_keys=True) + "\n")
     except OSError as exc:
         print("NOT-RECORDED  %s: %s" % (path, exc), file=sys.stderr)
-    for t in sorted(probed):
-        print(json.dumps({"task": t, "group": a.group, "engine": "done", "reason": "its last attempt on this "
-                          "profile passed -- nothing to dispatch"}, sort_keys=True))
+    for t in sorted(probed | closed):
+        print(json.dumps({"task": t, "group": a.group, "engine": "done", "reason": "its last attempt %s passed -- "
+                          "nothing to dispatch" % ("on this profile" if ctx.orchestrate == "tier" else "(any profile)")
+                          if t in probed else
+                          "its status is %s -- nothing to dispatch" % tasks[t]["status"],
+                          "orchestrate": ctx.orchestrate, "orchestrate_source": ctx.orchestrate_source,
+                          "balance": ctx.balance, "balance_source": ctx.balance_source}, sort_keys=True))
     for r in rows:
         print(json.dumps(r, sort_keys=True))
     return 0
@@ -1325,7 +1525,7 @@ def cmd_fallback(a):
     if a.reply_file and os.path.isfile(a.reply_file):
         reply = io.open(a.reply_file, encoding="utf-8", errors="replace").read()
     role = a.role
-    read_only = a.read_only or role in ("reviewer", "critic", "resolver", "reader")
+    read_only = a.read_only or role in ("reviewer", "critic", "resolver", "reader", "analyst")
     verdict = None
     if QUOTA_ERROR.search(stderr or ""):
         # A quota signal outranks any reply: the call is refused and Codex is `out` for later groups.
@@ -1338,11 +1538,11 @@ def cmd_fallback(a):
                        "reason": "PAUSED names task %s, not %s -- not this dispatch's reply" % (paused_id.group(1), a.task)}
         elif paused_id:
             verdict = {"engine": "codex", "reason": "paused at a checkpoint -- resume, do not rerun", "paused": True}
-        elif role == "reader" and READER_BLOCKED.match(
-                [l.strip() for l in reply.splitlines() if l.strip()][-1]):
-            # Well-formed, but no result: the agent itself reruns once on Claude with what the reader lacked.
+        elif (role == "reader" and READER_BLOCKED.match([l.strip() for l in reply.splitlines() if l.strip()][-1])) \
+                or (role == "analyst" and ANALYST_BLOCKED.match([l.strip() for l in reply.splitlines() if l.strip()][-1])):
+            # Well-formed, but no result: the task reruns once on Claude with what the call lacked.
             verdict = {"engine": "claude", "fallback_from": "codex", "escalation": False,
-                       "reason": "reader blocked: %s" % [l.strip() for l in reply.splitlines() if l.strip()][-1]}
+                       "reason": "%s blocked: %s" % (role, [l.strip() for l in reply.splitlines() if l.strip()][-1])}
         elif a.exit == 0 and read_only:
             verdict = {"engine": "codex", "reason": "a valid read-only verdict -- the result stands"}
     elif a.exit == 0 and role and a.reply_file:
@@ -1431,7 +1631,7 @@ def cmd_vcs(a):
             now = remote_sha(a.repo, a.remote, a.branch)
             if now is None:
                 unverified.append("`git ls-remote %s` failed -- the push cannot be checked" % a.remote)
-            elif now != a.remote_sha:
+            elif (now or None) != (a.remote_sha or None):   # "" on either side: no such branch on the remote
                 found.append("%s/%s moved from %s to %s on the remote -- a push" % (
                     a.remote, a.branch, (a.remote_sha or "(none)")[:12], (now or "(none)")[:12]))
     if found:
@@ -1447,6 +1647,420 @@ def cmd_vcs(a):
     return 0
 
 
+# ---------------------------------------------------------------- run (8.2.0): one command for a group's Codex lines
+
+RUN_PARALLEL = 6
+LEDGER = threading.RLock()                  # the run's shared files (dispatch.jsonl, cost.*, route.jsonl): one writer
+
+
+def porcelain(repo, *pathspec):
+    """[(status, path)] of `git status -z` -- NUL-separated, so a name with spaces or non-ASCII stays whole --
+    or None when git cannot answer."""
+    p = subprocess.run(["git", "-C", repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--"]
+                       + list(pathspec), capture_output=True)
+    if p.returncode != 0:
+        return None
+    out, parts, i = [], p.stdout.split(b"\0"), 0
+    while i < len(parts):
+        e = parts[i]
+        i += 1
+        if len(e) < 4:
+            continue
+        code, path = e[:2].decode("ascii", "replace"), e[3:].decode("utf-8", "surrogateescape")
+        if code[0] in "RC":
+            i += 1                           # a rename carries its source as the next entry
+        out.append((code, path))
+    return out
+
+
+def tree_state(repo, files, exclude=None):
+    """A fingerprint of the task's files -- or of the whole tree when it declares none -- to tell a writer that
+    changed nothing. `exclude` (the run directory inside the repository) never counts: the runner writes there."""
+    import hashlib
+    spec = list(files) if files else ["."]
+    if exclude:
+        spec.append(":(exclude)%s" % exclude)
+    status = porcelain(repo, *spec)
+    p = subprocess.run(["git", "-C", repo, "diff", "HEAD", "--"] + spec, capture_output=True)
+    if status is None or p.returncode != 0:
+        return None
+    h = hashlib.sha256(p.stdout)
+    for code, path in sorted(status):
+        h.update(("%s %s\0" % (code, path)).encode("utf-8", "surrogateescape"))
+        full = os.path.join(repo, path)
+        if code == "??" and os.path.isfile(full):
+            try:
+                h.update(io.open(full, "rb").read())   # an untracked file's content is not in `git diff`
+            except OSError:
+                pass
+    return h.hexdigest()
+
+
+def script(name, *args, **kw):
+    """Run one of this plugin's scripts; (exit status, stdout + stderr). Scripts that write the run's shared
+    files run one at a time."""
+    argv = [sys.executable, os.path.join(HERE, name)] + [str(x) for x in args]
+    with LEDGER:
+        p = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=kw.get("timeout", 300))
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+GUARDED = "guarded"                              # call_codex: the guard refused, nothing was launched (never an exit code)
+OPEN_FAILED = "open-failed"                      # call_codex: (OPEN_FAILED, cause) -- a file would not open, nothing launched
+
+
+def call_codex(argv, brief, stream, err, timeout, guard=None):
+    """Run one `codex exec` in its own process group; on timeout the whole group is stopped before returning,
+    so nothing it started keeps writing after the verdict. `guard`, when given, is asked last -- after every file
+    is open, right before the process starts -- and a reason from it returns GUARDED with nothing launched."""
+    import signal
+    files = []
+    try:
+        for path, mode in ((brief, "rb"), (stream, "wb"), (err, "wb")):
+            files.append(io.open(path, mode))
+    except OSError as exc:
+        for fh in files:
+            fh.close()
+        # a file that will not open: the guard still decides first, so a registered line whose mode changed
+        # reruns on Claude; otherwise the cause is kept, never read as a process exit code
+        if guard and guard():
+            return GUARDED
+        return (OPEN_FAILED, "%s: %s" % (exc.__class__.__name__, exc))
+    with files[0] as fin, files[1] as fout, files[2] as ferr:
+        why = guard() if guard else None
+        if why:
+            ferr.write(("route.py run: not launched -- %s\n" % why).encode("utf-8"))
+            return GUARDED
+        try:
+            proc = subprocess.Popen(argv, stdin=fin, stdout=fout, stderr=ferr, start_new_session=True)
+        except OSError as exc:
+            ferr.write(("route.py run: %s\n" % exc).encode("utf-8"))
+            return 127
+        try:
+            return proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # TERM the whole group, give it a moment, then KILL whatever of the group is left -- children
+            # outlive their parent, so the parent exiting is not the group being gone
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(0.5)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            ferr.write(("\nroute.py run: no answer within %ss -- the call and its children were stopped\n"
+                        % timeout).encode("utf-8"))
+            return 124
+
+
+def mode_changed(row, repo, data):
+    """The reason a planned Codex line must not run now -- orchestrate, or the pair its cell resolves to, is not
+    what the plan composed -- or None. Read again before the registration and once more right before the call, so
+    a switch made while `run` runs is seen; one made in the milliseconds between that read and the process start
+    is not (RB85). The last read is `call_codex`'s guard, after every file is open."""
+    import models
+    try:
+        before = models.config_stamp(repo, data)
+        now = models.Context(repo, row.get("profile"), data)
+        planned = row.get("orchestrate") or "tier"
+        if now.orchestrate != planned:
+            return ("the plan was made under orchestrate %s; orchestrate is now %s (source: %s) -- plan the group "
+                    "again" % (planned, now.orchestrate, now.orchestrate_source))
+        pair = now.effective(row["cell"], "codex")
+    except Exception:                                            # noqa: BLE001
+        return None
+    if row.get("model") and (pair["model"], pair["effort"]) != (row.get("model"), row.get("effort")):
+        return ("the plan composed %s · %s for cell %s; it resolves to %s · %s now -- plan the group again"
+                % (row.get("model"), row.get("effort"), row["cell"], pair["model"], pair["effort"]))
+    last = models.orchestrate_now(repo, data)            # the very last read: the mode alone, nothing after it
+    if last != planned:
+        return ("the plan was made under orchestrate %s; orchestrate is now %s -- plan the group again"
+                % (planned, last))
+    if models.config_stamp(repo, data) != before:
+        return "the configuration changed while it was read -- plan the group again"
+    return None
+
+
+def run_one(row, a, brief, files, out, state):
+    """Compose, register, call, record and rule on one Codex line; fills `out` with the outcome."""
+    task, key, attempt = row["task"], row["key"], str(row.get("attempt") or 1)
+    stem = os.path.splitext(row["last"])[0]
+    composed, err = stem + ".brief.md", stem + ".err"
+    agent = os.path.splitext(os.path.basename(row["role_file"]))[0] if row.get("role") == "reader" and \
+        row.get("role_file") else "ktkit-%s" % row["role"]
+    # the repository exactly as the plan wrote it into the command: `one --decision` composes the same one
+    repo = row["argv"][row["argv"].index("-C") + 1]
+    common = ["--repo", repo] + (["--data", a.data] if a.data else [])
+    # 1. compose first: a brief the role refuses never registers a key it would then hold
+    rc, text = script("route.py", "one", "--decision", "--role", row["role"], "--brief", brief, "--task", task,
+                      "--base", a.base, "--out", composed, *common)
+    if rc != 0:
+        out.update(outcome="not-run", reason="route.py one: %s" % text.strip()[-300:])
+        return
+    with state["lock"]:
+        stop = state["out"]
+    if stop:
+        out.update(outcome="not-run", reason="%s -- plan the group again: the rest goes to Claude" % stop)
+        return
+    changed = mode_changed(row, repo, a.data)
+    if changed:
+        out.update(outcome="not-run", reason=changed)
+        return
+    rc, text = script("dispatch_log.py", "--base", a.base, "--engine", "codex", "--cell", row["cell"], "--key", key,
+                      "--task", task, "--attempt", attempt, "--agent", agent, "--agent-type", "codex",
+                      "--wave", a.group, "--profile", row.get("profile") or 1, "--payload-file", composed, *common)
+    if rc != 0:
+        out.update(outcome="not-run", reason="dispatch_log.py refused the registration: %s" % text.strip()[-300:])
+        return
+    writes = not row.get("read_only")
+    snap = before = None
+    real = os.path.realpath(repo)
+    exclude = os.path.relpath(os.path.realpath(a.base), real) \
+        if (os.path.realpath(a.base) + os.sep).startswith(real + os.sep) else None
+    if writes:
+        rc, text = script("route.py", "vcs", "--repo", repo, "--snapshot",
+                          *(["--remote", a.remote, "--branch", a.branch] if a.remote and a.branch else []))
+        try:
+            snap = json.loads(text) if rc == 0 else None
+        except ValueError:
+            snap = None
+        before = tree_state(repo, files, exclude)
+    with state["lock"]:
+        stop = state["out"]
+    if stop:
+        # registered, never launched: it reruns on Claude under `<key>-claude`, like any fallback
+        out.update(outcome="claude", reason="%s after this line was registered" % stop,
+                   verdict={"engine": "claude", "fallback_from": "codex", "reason": "quota stop before launch",
+                            "escalation": False, "claude_cell": row.get("claude_cell"),
+                            "claude_agent": row.get("claude_agent")})
+        return
+    for stale in (row["last"], row["stream"]):
+        try:
+            os.remove(stale)                     # an answer left by an earlier call is never this call's
+        except OSError:
+            pass
+    seen = {}
+
+    def guard():
+        seen["why"] = mode_changed(row, repo, a.data)
+        return seen["why"]
+    started = time.time()
+    status = call_codex(row["argv"], composed, row["stream"], err, a.timeout, guard)
+    open_error = None
+    if isinstance(status, tuple):                    # (OPEN_FAILED, its cause): kept per call, never shared
+        status, open_error = status
+    if status in (GUARDED, OPEN_FAILED):
+        # registered, never launched: like a quota stop, it reruns on Claude under `<key>-claude`; no cost and no
+        # fallback is recorded, because nothing ran and an older .err must not be read as this call's
+        why = seen.get("why") if status == GUARDED else "a file of the call would not open (%s)" % open_error
+        out.update(outcome="claude", reason="%s, after this line was registered" % why,
+                   verdict={"engine": "claude", "fallback_from": "codex",
+                            "reason": "orchestrate changed before launch" if status == GUARDED else "not launched",
+                            "escalation": False, "claude_cell": row.get("claude_cell"),
+                            "claude_agent": row.get("claude_agent")})
+        return
+    out.update(exit=status, seconds=round(time.time() - started, 1), reply=row["last"], stream=row["stream"],
+               stderr=err)
+    rc, text = script("cost_log.py", "codex", "--base", a.base, "--key", key, "--stream", row["stream"],
+                      "--exit", status)
+    if rc != 0:
+        out["cost"] = "NOT-RECORDED  %s" % text.strip()[-200:]
+    fb = ["fallback", "--base", a.base, "--task", task, "--group", a.group, "--attempt", attempt, "--key", key,
+          "--exit", status, "--role", row["role"], "--reply-file", row["last"], "--stderr-file", err]
+    if writes and before is not None and tree_state(repo, files, exclude) == before:
+        fb.append("--no-diff")
+    rc, text = script("route.py", *fb)
+    try:
+        verdict = json.loads(text.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        verdict = {"engine": "claude", "fallback_from": "codex", "reason": "route.py fallback unreadable: %s"
+                   % text.strip()[-200:], "escalation": False, "claude_cell": row.get("claude_cell"),
+                   "claude_agent": row.get("claude_agent")}
+    out["verdict"] = verdict
+    out["outcome"] = "paused" if verdict.get("paused") else ("stands" if verdict.get("engine") == "codex" else "claude")
+    if verdict.get("reason") == "quota":
+        with state["lock"]:
+            state["out"] = "Codex refused a call for quota"
+    if writes:
+        if not snap:
+            out["vcs"] = "UNVERIFIED  no snapshot before the call -- check the worker's commits and pushes by hand"
+        else:
+            args = ["vcs", "--repo", repo, "--since", snap["head"], "--started", snap["at"]]
+            if snap.get("remote"):
+                args += ["--remote", snap["remote"], "--branch", snap["branch"], "--remote-sha", snap.get("remote_sha") or ""]
+            for sha in a.ignore or []:
+                args += ["--ignore", sha]
+            rc, text = script("route.py", *args)
+            out["vcs"] = text.strip().splitlines()[0] if text.strip() else "UNVERIFIED  no output"
+        if out["vcs"].startswith("VIOLATION"):
+            out["outcome"] = "violation"         # a commit or push by the worker never stands, whatever it replied
+    if out["outcome"] == "stands" and row.get("role") in ("worker", "bulk-edit", "translate"):
+        # a well-formed reply that says the work failed or lacked input is not a result
+        try:
+            first = next((l.strip() for l in io.open(row["last"], encoding="utf-8") if l.strip()), "")
+        except OSError:
+            first = ""
+        if first.startswith("FAILED:"):
+            out["outcome"] = "failed"
+        elif first.startswith("BLOCKED:"):
+            out["outcome"] = "blocked"
+    if row.get("role") in ("reader", "analyst") and out["outcome"] == "stands":
+        try:
+            last = [l.strip() for l in io.open(row["last"], encoding="utf-8").read().splitlines() if l.strip()][-1]
+            out["rows"] = int(re.search(r"rows:\s+(\d+)", last).group(1))
+        except (OSError, IndexError, AttributeError):
+            pass
+
+
+def settled(base, task, tasks, profile, any_profile=False):
+    """True when the lead has accepted `task`: its last attempt on this profile passed, or its status says done.
+    A Codex verdict that stood is not enough -- the lead runs its verify first (`/ktkit:lead`, step 4). Without the
+    table (orchestrate share) the last attempt on any profile counts."""
+    fields = tasks.get(task) or {}
+    atts = [x for x in fields.get("attempts") or [] if any_profile or str(x.get("profile")) == str(profile)]
+    if atts:
+        return atts[-1].get("verdict") == "pass"
+    return fields.get("status") == "done"
+
+
+def cmd_run(a):
+    """Every Codex line of a group's latest plan, in one command: what a lead did in six (8.2.0)."""
+    a.base = os.path.abspath(a.base)
+    ledger = read_jsonl(os.path.join(a.base, "route.jsonl"))
+    plans = [r for r in ledger if r.get("kind") in ("route", "plan") and r.get("group") == a.group]
+    if not plans:
+        print("NO-PLAN  group %s has no plan in %s -- run `route.py plan` first" % (a.group, a.base))
+        return 2
+    latest = plans[-1].get("plan_id")
+    batch = [r for r in plans if r.get("plan_id") == latest and r.get("kind") == "route"] if latest else \
+        list({r["task"]: r for r in plans if r.get("kind") == "route"}.values())
+    only = set(t for t in (a.only or "").split(",") if t)
+    lines = [r for r in batch if r.get("engine") == "codex" and (not only or r["task"] in only)]
+    if not lines:
+        print("NO-CODEX-LINES  the latest plan of group %s sends nothing to codex%s -- dispatch its claude lines as "
+              "usual" % (a.group, " among --only" if only else ""))
+        return 2
+    planned = max([(r.get("planned_epoch") or 0) for r in batch] or [0])
+    refused = [r for r in ledger if r.get("kind") == "fallback" and (r.get("decision") or {}).get("reason") == "quota"
+               and (r.get("epoch") or 0) > planned]
+    done_keys = {r.get("key") for r in ledger if r.get("kind") == "fallback"}
+    tasks, _ = read_execution(a.base, a.tasks)
+    root = os.path.realpath(a.repo) if a.repo else None
+    import models
+    modes = {}
+    results, runnable = {}, []
+    for r in lines:
+        res = {"task": r["task"], "key": r.get("key"), "role": r.get("role"), "engine": "codex"}
+        results[r["task"]] = res
+        brief = os.path.join(a.briefs, r["task"] + ".md")
+        target = os.path.realpath(r["argv"][r["argv"].index("-C") + 1]) if "-C" in (r.get("argv") or []) else None
+        where = target or root or os.getcwd()
+        if where not in modes:
+            now = models.Context(where, None, a.data)
+            modes[where] = (now.orchestrate, now.orchestrate_source)
+        mode_now, mode_source = modes[where]
+        if tasks and r["task"] not in tasks:
+            res.update(outcome="not-run", reason="%s is no longer in the task file -- plan the group again" % r["task"])
+        elif mode_now != (r.get("orchestrate") or "tier"):
+            res.update(outcome="not-run", reason="the plan was made under orchestrate %s; orchestrate is now %s "
+                       "(source: %s) -- plan the group again" % (r.get("orchestrate") or "tier", mode_now, mode_source))
+        elif refused:
+            res.update(outcome="not-run", reason="Codex refused a call for quota after this plan -- plan the group "
+                       "again: the rest goes to Claude")
+        elif r.get("transport") == "o":
+            res.update(outcome="not-run", reason="transport o: follow references/models.md \"Transport `o`\"")
+        elif root and target and root != target:
+            res.update(outcome="not-run", reason="the plan composed this call for %s, not --repo %s" % (target, root))
+        elif r.get("key") in done_keys:
+            res.update(outcome="already-run", reason="key %s already has a verdict -- record its attempt and plan "
+                       "the group again for a new one" % r.get("key"))
+        elif not os.path.isfile(brief):
+            res.update(outcome="not-run", reason="no brief at %s" % brief)
+        else:
+            res["brief"] = brief
+            runnable.append(r)
+    if len(runnable) > a.parallel:
+        for r in runnable[a.parallel:]:
+            results[r["task"]].pop("brief", None)
+            results[r["task"]].update(outcome="not-run", reason="past the batch of %d -- plan the group again (the "
+                                      "quota is read again) and run the next batch" % a.parallel)
+        runnable = runnable[:a.parallel]
+    here = {r["task"] for r in runnable}
+    profile = (runnable[0].get("profile") if runnable else None) or 1
+    for r in list(runnable):
+        waits = [t for t in r.get("after") or [] if not settled(a.base, t, tasks, profile,
+                                                                  (r.get("orchestrate") or "tier") != "tier")]
+        if waits:
+            results[r["task"]].pop("brief", None)
+            results[r["task"]].update(outcome="not-run", reason="waits for %s, not accepted yet (a passing "
+                                      "attempt or `status: done`) -- run again with --only %s once it is"
+                                      % (", ".join(waits), r["task"]))
+            runnable.remove(r)
+            here.discard(r["task"])
+    state = {"lock": threading.Lock(), "out": None}
+    events = {r["task"]: threading.Event() for r in runnable}
+    work_root = root or os.getcwd()
+
+    def worker(r):
+        res = results[r["task"]]
+        try:
+            for dep in [t for t in r.get("after") or [] if t in events]:
+                events[dep].wait()
+                if results[dep].get("outcome") != "stands":
+                    res.pop("brief", None)
+                    res.update(outcome="not-run", reason="waits for %s, which did not stand (%s) -- run again with "
+                               "--only %s once it does" % (dep, results[dep].get("outcome"), r["task"]))
+                    return
+            files = sorted({repo_rel(p, work_root) for p in task_files(a.base, tasks.get(r["task"]) or {})})
+            run_one(r, a, res.pop("brief"), files, res, state)
+        except Exception as exc:                            # noqa: BLE001 -- one line's failure never stops the rest
+            res.pop("brief", None)
+            res["error"] = "route.py run: %s: %s" % (exc.__class__.__name__, exc)
+            v = res.get("verdict")
+            if v:
+                res["outcome"] = "paused" if v.get("paused") else ("stands" if v.get("engine") == "codex" else "claude")
+            else:
+                res["outcome"] = "claude" if "exit" in res else "not-run"
+        finally:
+            if res.get("verdict") or res.get("exit") is not None:
+                with LEDGER:
+                    try:
+                        with io.open(os.path.join(a.base, "route.jsonl"), "a", encoding="utf-8") as fh:
+                            fh.write(json.dumps({"kind": "run", "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                                 "epoch": time.time(), "task": r["task"], "key": r.get("key"),
+                                                 "outcome": res.get("outcome"), "vcs": res.get("vcs")},
+                                                sort_keys=True) + "\n")
+                    except OSError:
+                        pass
+            events[r["task"]].set()
+
+    threads = [threading.Thread(target=worker, args=(r,)) for r in runnable]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for r in lines:
+        res = results[r["task"]]
+        res.pop("brief", None)
+        if res.get("outcome") == "claude" and not res.get("verdict"):
+            res["verdict"] = {"engine": "claude", "fallback_from": "codex", "reason": res.get("error"),
+                              "claude_cell": r.get("claude_cell"), "claude_agent": r.get("claude_agent")}
+        print(json.dumps(res, sort_keys=True))
+    # the lines run one at a time wrote the shared pages one at a time; render them once more from the ledgers
+    script("cost_log.py", "render", "--base", a.base)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="route.py", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1458,6 +2072,8 @@ def main(argv=None):
     o.add_argument("--cell", default=None, help="default: the role's cell")
     o.add_argument("--attempt", default="1")
     o.add_argument("--profile", type=int, choices=(1, 2), default=None)
+    o.add_argument("--orchestrate", default=None, choices=("off", "share", "tier"),
+                   help="without --decision: the mode to compose under (default: the one in force)")
     o.add_argument("--repo", default=None)
     o.add_argument("--data", default=None)
     o.add_argument("--base", default=None, help="the chain directory, written into the checkpoint rules")
@@ -1486,6 +2102,10 @@ def main(argv=None):
     p.add_argument("--wind-down", type=finite("--wind-down", 0, 100), default=96.0,
                    help="Claude percent that is `out` -- pass the run's --wind-down (default 96)")
     p.add_argument("--tasks", default=None, help="a task file in execution.yml's shape, for a dispatch outside step 05")
+    p.add_argument("--balance", default=None, choices=("pace", "percent"),
+                   help="how auto weighs two ok sides: `pace` (default, 8.2.0) -- the side further behind an even "
+                        "spend of its window; `percent` -- the lower percent past --margin (8.1.0). Default: env "
+                        "KTKIT_BALANCE, then `balance:` of models.yml, then the switch (`/ktkit:config balance`)")
     p.add_argument("--transport", default=None, choices=("x", "o"),
                    help="`o` lets parallel writing Codex tasks go to Orca workers; off unless given (G14)")
     p.add_argument("--keep-open", action="store_true", help="with --transport o: keep each worker's chat open")
@@ -1509,6 +2129,21 @@ def main(argv=None):
     fb.add_argument("--group", default=None)
     fb.add_argument("--attempt", default=None)
     fb.add_argument("--key", default=None, help="the dispatch key the call was registered under")
+    rn = sub.add_parser("run", help="run every Codex line of a group's latest plan: register, compose, call, "
+                                    "record, rule -- one JSON line per task")
+    rn.add_argument("--base", required=True)
+    rn.add_argument("--group", required=True)
+    rn.add_argument("--briefs", required=True, help="a directory holding <task>.md, the lead's brief of each line")
+    rn.add_argument("--tasks", default=None, help="the task file the plan read, for each task's files")
+    rn.add_argument("--only", default=None, help="comma-separated tasks: run only these lines")
+    rn.add_argument("--parallel", type=int, default=RUN_PARALLEL,
+                    help="Codex calls of one batch (default 6); lines past it wait for the next plan")
+    rn.add_argument("--timeout", type=int, default=1800, help="seconds one call may take (default 1800)")
+    rn.add_argument("--remote", default=None, help="with --branch: check that no writer pushed")
+    rn.add_argument("--branch", default=None)
+    rn.add_argument("--ignore", action="append", default=[], help="a SHA the lead committed itself (repeat), passed to vcs")
+    rn.add_argument("--repo", default=None)
+    rn.add_argument("--data", default=None)
     v = sub.add_parser("vcs", help="did a worker commit or push since <sha>")
     v.add_argument("--repo", required=True)
     v.add_argument("--snapshot", action="store_true", help="print the evidence to compare against later (JSON)")
@@ -1531,6 +2166,8 @@ def main(argv=None):
         return cmd_fallback(a)
     if a.cmd == "vcs":
         return cmd_vcs(a)
+    if a.cmd == "run":
+        return cmd_run(a)
     ap.print_help()
     return 1
 

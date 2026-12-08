@@ -44,6 +44,9 @@ import sys
 import tempfile
 import time
 
+# These checks exercise the cell table: orchestrate is `off` by default since 8.2.0, so they pin `tier`.
+os.environ["KTKIT_ORCHESTRATE"] = "tier"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 HOOK = os.path.join(ROOT, "hooks", "model-record.py")

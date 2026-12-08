@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Put ktkit's seven role contracts where Codex finds them as skills -- only when asked.
+"""Put ktkit's eight role contracts where Codex finds them as skills -- only when asked.
 
 Codex never sees ktkit's skills, so `route.py one` embeds the role contract in
 every brief (layer L0). Two layers make the contract a Codex skill instead, so a
@@ -11,7 +11,7 @@ brief can name it in one line:
           codex plugin marketplace add <this repository, or owner/repo>
           codex plugin add ktkit@ktkit
       Codex lists a plugin's skills as `<plugin>:<skill>` (probe N2, N1).
-  L2  the user's skills folder: the seven `codex/skills/ktkit-*` directories
+  L2  the user's skills folder: the eight `codex/skills/ktkit-*` directories
       copied into `~/.agents/skills/` (or `--skills-dir`), each with a
       `.ktkit-version` file naming the plugin version it came from.
 
@@ -46,7 +46,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(ROOT, "codex", "skills")
-ROLES = ("worker", "bulk-edit", "reviewer", "critic", "resolver", "translate", "reader")
+ROLES = ("worker", "bulk-edit", "reviewer", "critic", "resolver", "translate", "reader", "analyst")
 MARKER = ".ktkit-version"
 FORBIDDEN = os.path.join(os.path.expanduser("~"), ".codex", "skills")
 
@@ -161,7 +161,7 @@ def doctor_rows(skills=None, home=None):
     st = l2_state(skills_dir(skills))
     states = set(st.values())
     if states == {"current"}:
-        rows.append(("OK", "codex role skills (L2)", "the seven contracts at %s match %s -- a brief may name "
+        rows.append(("OK", "codex role skills (L2)", "the eight contracts at %s match %s -- a brief may name "
                      "`$ktkit-<role>` instead of embedding it" % (skills_dir(skills), want)))
     elif states == {"missing"}:
         rows.append(("INFO", "codex role skills (L2)", "not installed -- briefs embed the contract (L0); "
@@ -285,7 +285,7 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.add_argument("--skills-dir", default=None)
     s.add_argument("--codex-home", default=None)
-    l2 = sub.add_parser("l2", help="copy the seven contracts into the skills folder (dry run without --apply)")
+    l2 = sub.add_parser("l2", help="copy the eight contracts into the skills folder (dry run without --apply)")
     l2.add_argument("--skills-dir", default=None, help="default ~/.agents/skills")
     l2.add_argument("--apply", action="store_true")
     l1 = sub.add_parser("l1", help="add this repository as a Codex marketplace and install the plugin (dry run without --apply)")

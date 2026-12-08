@@ -24,13 +24,16 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 PREFLIGHT = os.path.join(ROOT, "scripts", "preflight.py")
-DROP = ("KTKIT_PROFILE", "KTKIT_ENGINE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE",
+DROP = ("KTKIT_BALANCE", "KTKIT_PROFILE", "KTKIT_ENGINE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE",
         "CLAUDE_PLUGIN_OPTION_MODEL_ENGINE")
 
 failures = []
+# These checks exercise the cell table: orchestrate is `off` by default since 8.2.0, so they pin `tier`.
+os.environ["KTKIT_ORCHESTRATE"] = "tier"
 
 STUB = '''#!/usr/bin/env python3
 import json, sys
+
 args = sys.argv[1:]
 out = args[args.index("-o") + 1] if "-o" in args else None
 sys.stdin.read()

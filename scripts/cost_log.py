@@ -488,9 +488,14 @@ def model_matches(observed, wanted):
     return bool(re.match(r"^claude-%s(-|$)" % re.escape(wanted), observed))
 
 
-def pass_incomplete(row):
+SESSION_PAIRS = ("session", "config")      # orchestrate share/off: no pair of the dispatch's own to compare
+
+
+def pass_incomplete(row, configured=None):
     """True when a ktkit or built-in agent's call left out a field its `pass:` line names."""
     import dispatch_label
+    if configured and configured.get("model") in SESSION_PAIRS:
+        return False
     agent = row.get("agent_type") or ""
     if dispatch_label.agent_tier(None, agent)[0] not in ("ktkit", "builtin"):
         return False
@@ -505,7 +510,7 @@ def off_pair(row, configured):
     effort is passed only when its file declares none (R18). The registered model is an alias
     (`opus`) or a full id; the observed one is a full id, so an alias matches when it is part of it.
     """
-    if not configured:
+    if not configured or configured.get("model") in SESSION_PAIRS:
         return False
     asked = row.get("requested") if isinstance(row.get("requested"), dict) else {}
     model, effort = row.get("model"), row.get("effort")
@@ -551,7 +556,7 @@ def dispatch_section(base, rows):
             conf = [r.get("configured") if isinstance(r.get("configured"), dict) else {} for r in sub]
             pairs_ = ", ".join(sorted({"%s · %s" % (c.get("model"), c.get("effort")) for c in conf})) or "-"
             off = sum(1 for r, c in zip(sub, conf) if off_pair(r, c))
-            short = sum(1 for r in sub if pass_incomplete(r))
+            short = sum(1 for r, c in zip(sub, conf) if pass_incomplete(r, c))
             share = "%.1f%%" % (100.0 * over / prompt) if prompt else "-"
             miss = sum(1 for r in sub if r.get("missing"))
             with_usage = sum(1 for r in sub if r.get("usage"))
@@ -1086,7 +1091,7 @@ def routing_section(base):
             routes[(r.get("group"), r.get("task"))] = r          # the last plan of a task is what stands
     ran = [r for r in routes.values() if r.get("engine") not in ("hold", "done")]
     falls = [r for r in rows if r.get("kind") == "fallback" and (r.get("decision") or {}).get("engine") == "claude"]
-    if not ran and not falls:
+    if not ran and not falls and not any(r.get("kind") == "plan" and r.get("orchestrate") for r in rows):
         return []
     out = ["", "## Routing", "",
            "Where the last plan of each task sent it, by class -- a plan, not a run: what ran is the attempts table",
@@ -1116,6 +1121,20 @@ def routing_section(base):
                    sum(1 for r in share if r.get("engine") == "claude"), len(falls))]
     else:
         out += ["", "Fallbacks to Claude after a Codex call: %d." % len(falls)]
+    modes = []
+    # a plan's mode from its marker (8.2.0: every marker carries it, an empty plan and one of finished tasks
+    # included), else from its route rows (an older ledger, or a marker written before the field existed)
+    marked = {r.get("plan_id") for r in rows if r.get("kind") == "plan" and r.get("orchestrate")}
+    # in the order the ledger was written: append order is the plans' own order, `at` has one-second steps
+    marks = [r for r in rows if (r.get("kind") == "plan" and r.get("orchestrate")) or (
+        r.get("kind") == "route" and (r.get("plan_id") not in marked or not r.get("plan_id")))]
+    for r in marks:
+        m = "%s (%s)" % (r.get("orchestrate") or "tier", r.get("orchestrate_source") or "before 8.2.0")
+        if not modes or modes[-1] != m:
+            modes.append(m)
+    if modes:
+        # a run compared with another only under the same mode (ĐA-10): a change mid-run is said here
+        out += ["", "Orchestrate: %s." % " → ".join(modes)]
     per = {}
     try:
         import route

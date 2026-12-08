@@ -41,12 +41,15 @@ import subprocess
 import sys
 import tempfile
 
+# These checks exercise the cell table: orchestrate is `off` by default since 8.2.0, so they pin `tier`.
+os.environ["KTKIT_ORCHESTRATE"] = "tier"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 MODELS = os.path.join(ROOT, "scripts", "models.py")
 SWITCH = os.path.join(ROOT, "hooks", "profile-switch.py")
 RULES = os.path.join(ROOT, "hooks", "session-rules.py")
-DROP = ("KTKIT_PROFILE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE", "CLAUDE_PROJECT_DIR")
+DROP = ("KTKIT_BALANCE", "KTKIT_PROFILE", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_MODEL_PROFILE", "CLAUDE_PROJECT_DIR")
 
 failures = []
 ISOLATED_CONFIG = __import__("tempfile").mkdtemp(prefix="ktkit-config-")

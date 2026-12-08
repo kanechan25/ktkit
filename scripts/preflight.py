@@ -638,6 +638,15 @@ def _check_executor(repo, out_dir):
     if not have("codex"):
         return [Result("SKIP", "codex executor", "codex not on PATH -- every task stays on engine claude")]
     try:
+        import models
+        mode = models.Context(repo, PROFILE[0])
+    except Exception:                                            # noqa: BLE001
+        mode = None
+    if mode is not None and mode.orchestrate == "off":
+        # orchestrate off: nothing goes to Codex whatever --engine says, so no call is spent proving it could
+        return [Result("SKIP", "codex executor", "orchestrate off (source: %s) -- no call made, engine claude"
+                       % mode.orchestrate_source)]
+    try:
         import codex_quota
         q = codex_quota.read()
     except Exception:                                            # noqa: BLE001
@@ -649,7 +658,8 @@ def _check_executor(repo, out_dir):
     try:
         import models
         import route
-        r = models.Context(repo, PROFILE[0]).resolve("junior", "codex")
+        # the same reading that decided `off` above: a switch flipped between two reads never reaches Codex
+        r = (mode or models.Context(repo, PROFILE[0])).effective("junior", "codex")
         body = route.contract("resolver")
     except Exception as exc:                                     # noqa: BLE001
         return [Result("SKIP", "codex executor", "cannot compose the call: %s -- engine claude" % exc)]
@@ -662,6 +672,20 @@ def _check_executor(repo, out_dir):
     argv = models.codex_argv(r["model"], r["effort"], repo, last, "read-only")
     try:
         with open(stream, "w") as fh:
+            # read once more with the stream open, right before the call: a switch flipped while the quota was
+            # read, while the file opened, or while this very read ran, never reaches Codex
+            try:
+                before = models.config_stamp(repo)
+                again = models.Context(repo, PROFILE[0])
+                now = again.effective("junior", "codex")
+                mode_now = models.orchestrate_now(repo)
+                moved = models.config_stamp(repo) != before
+            except Exception:                                    # noqa: BLE001
+                now, mode_now, moved = r, None, False
+            if mode_now == "off" or moved or (now["model"], now["effort"]) != (r["model"], r["effort"]):
+                return [Result("SKIP", "codex executor", "the configuration changed while it was read -- no call made"
+                               if moved else "orchestrate or the junior pair changed while checking (now orchestrate "
+                               "%s) -- no call made" % mode_now)]
             p = subprocess.run(argv, input=brief, stdout=fh, stderr=subprocess.PIPE, text=True, timeout=300)
         err = p.stderr or ""
         rc = p.returncode
