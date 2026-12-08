@@ -1052,6 +1052,18 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.2.0 — one switch, off by default, and a lead for the chat
+
+**Breaking: orchestration is off after the upgrade.** A new key, `orchestrate`, holds both mechanisms of 8.0.0 and 8.1.0 — the cell table and the routing to Codex — and defaults to `off`, on a fresh install and on upgrade alike. Under `off` the session is a plain Claude session: no model or effort is passed to a dispatch, no work goes to Codex, `selftest` prints a skip line and `/ktkit:lead` stops with `ORCHESTRATE-OFF`. Your `/model` and `/effort` stay yours in every mode. To get the 8.1.0 behaviour back, run `/ktkit:config orchestrate tier`, and `/ktkit:config balance percent` for the 8.1.0 comparison between the two quota readings. `--repo` on either command pins it for one repository only.
+
+**`share`, a middle mode.** `/ktkit:config orchestrate share` keeps the routing between Claude and Codex and drops the table: ktkit's Claude dispatches run on the session's own model and effort, and every Codex call on Codex's own `config.toml`. Under `share` a task stops after three failed attempts instead of climbing a cell.
+
+**`/ktkit:lead`, a new skill.** Under `share` or `tier`, a typed prompt with several steps or a lot to read gets a reminder to run it through `/ktkit:lead`, which lists the items, levels them under `tier`, routes them to Claude subagents or Codex and checks what comes back. The reminder is silent under `off`.
+
+**`balance` defaults to `pace`.** With both engines below `tight` and both readings carrying their window, the side further behind an even spend of its window takes the work. `percent` restores the plain comparison.
+
+Daily cases, the machine and repository scopes and the output of `/ktkit:config` are in [skills/config/README.md](skills/config/README.md).
+
 ### Upgrading to 8.1.0 — Codex where it fits, Claude when it runs out
 
 **The engine mode now defaults to `auto`.** Work both engines can do — workers, bulk edits, read-only lookups, and the read-only agents of `spec-recon` and `docs-review` waves — goes to the side with less quota pressure. Judges, live-system and forge probes always stay on Claude. A machine without a callable Codex behaves as before. `/ktkit:config engine claude` turns routing off.
