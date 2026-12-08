@@ -38,6 +38,9 @@ Hooks
   S19  an untracked session costs one process start and prints nothing
   S20  a trip denies subagents, tells the lead where the pause guide is, and
        tells a subagent only to return
+  S20d a held session refuses a Bash call that starts routed work (`codex exec`,
+       `route.py run`) and no other; an armed one refuses none; `route.py`
+       itself answers wind-down and runs nothing while held
   S21  Stop is blocked once while a pause has no checkpoint, never twice
   S22  the bare call, `check`, `status` and `off` are answered by the hook;
        `pause`, `resume` and `--help` are left to the skill
@@ -612,6 +615,39 @@ def test_s20c_a_hook_that_only_looked_does_not_rewrite_the_state():
               qs.tick_time("s20c") > 0 and loaded["status"] == "armed")
 
 
+def test_s20d_a_held_session_starts_no_routed_work():
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import route
+    with World() as w:
+        run(qs.cmd_arm, "s20d", w.dir)
+
+        def bash(command):
+            out = hook({"hook_event_name": "PreToolUse", "session_id": "s20d", "tool_name": "Bash",
+                        "tool_input": {"command": command}})
+            return (out or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+        starts = ['codex exec -m gpt -C /r - < brief.md', 'codex -a never exec x',
+                  'python3 "/p/scripts/route.py" run --base b --group g1']
+        others = ["python3 /p/scripts/route.py plan --base b", "git status", "codex exec-server --help"]
+        check("S20d armed: no Bash call is refused", not any(bash(c) for c in starts + others))
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s20d"
+        check("S20d armed: route.py holds nothing", route.handoff_hold() is None)
+        for status in ("triggered", "paused"):
+            state = qs.load_state("s20d")
+            state["status"] = status
+            qs.save_state("s20d", state)
+            check("S20d %s: a Bash call that starts routed work is refused" % status,
+                  all(bash(c) == "deny" for c in starts), [bash(c) for c in starts])
+            check("S20d %s: any other Bash call is not" % status, not any(bash(c) for c in others))
+            held = route.handoff_hold()
+            check("S20d %s: route.py holds the session" % status, held and status in held, held)
+            row = route.decide("T1", {"action": "A02", "parallel_group": "g1"},
+                               {"group": "g1", "handoff": held, "cs": "ok", "orchestrate": "tier"})
+            check("S20d %s: a plan line winds down" % status,
+                  row.get("engine") == "wind-down" and row.get("reason") == held, row)
+            check("S20d %s: a planned line is not launched" % status,
+                  route.mode_changed({"orchestrate": "tier"}, w.dir, None) == held)
+
+
 def test_s21_stop_is_blocked_once():
     with World() as w:
         run(qs.cmd_arm, "s21", w.dir)
@@ -706,8 +742,8 @@ def test_s24_wiring():
               len(wired) == 1 and wired[0].rstrip().endswith(event), str(wired))
     pre = [e for e in hooks["PreToolUse"]
            if "quota-handoff.py" in json.dumps(e.get("hooks"))]
-    check("S24 PreToolUse only watches subagent dispatches",
-          pre and pre[0].get("matcher") == "Agent|Task", str(pre))
+    check("S24 PreToolUse watches subagent dispatches and Bash, nothing else",
+          pre and pre[0].get("matcher") == "Agent|Task|Bash", str(pre))
     gate = read(os.path.join(ROOT, "hooks", "prereq-gate.py"))
     exempt = re.search(r"(?m)^EXEMPT = \(([^)]*)\)", gate)
     check("S24 the prerequisite gate lets the skill through",

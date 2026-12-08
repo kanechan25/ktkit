@@ -6,7 +6,7 @@ The commands below are `python3 "<plugin root>/scripts/quota_session.py" <verb>`
 
 ## 1. Stop opening things
 
-Start no new step and no new subagent — the hook denies them anyway. Let running subagents return. Finish the edit you are in the middle of only when stopping would leave a file that does not parse.
+Start no new step and no new subagent — the hook denies them anyway, and with them a Bash call that starts `codex exec` or `route.py run`; `route.py plan` answers `wind-down`. Let running subagents return. Finish the edit you are in the middle of only when stopping would leave a file that does not parse.
 
 **Revert nothing.** No stash, no reset, no checkout. Half-done work stays exactly where it is.
 

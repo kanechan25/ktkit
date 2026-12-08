@@ -111,7 +111,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/lead.py" matrix <run-dir>
    - `done` — finished on an earlier attempt or by its status: nothing to run.
    - `codex` — write the item's brief to `<run-dir>/briefs/<id>.md` (below).
    - `claude` on an item that can be handed off — register it and dispatch it as an Agent call on its cell: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dispatch_log.py" --base <run-dir> --cell <the line's cell> --profile <the line's profile> --agent <agent> --agent-type <agent> --key <id>-a<the line's attempt>-claude --task <id> --attempt <n> --wave <g> --repo <repo root> --data "${CLAUDE_PLUGIN_DATA}" --payload-file <brief>`; the printed `ktkit-cell:` line opens the prompt, and the Agent call carries what the `pass:` line says. `<agent>` is the line's `agent` (`general-purpose` when it names none).
-   - `skip`, `stop`, `wind-down`, `invalid` — nothing runs: tell the user the line's `reason`; `invalid` means fix the item and plan again.
+   - `skip`, `stop`, `wind-down`, `invalid` — nothing runs: tell the user the line's `reason`; `invalid` means fix the item and plan again. A `wind-down` whose reason names `quota-handoff` means this session crossed its own threshold: start nothing more and follow the pause procedure.
 4. **Run the group in one turn**: start the Codex lines with one command, outside the Bash sandbox and in the background, and make the Claude Agent calls in the same turn — except a line whose `after` names an item not yet accepted (its attempt recorded `pass`, or `status: done`): it waits, on either engine, and `route.py run` answers `not-run` for such a Codex line until you record it.
    ```bash
    python3 "${CLAUDE_PLUGIN_ROOT}/scripts/route.py" run --base <run-dir> --group <g> --briefs <run-dir>/briefs \

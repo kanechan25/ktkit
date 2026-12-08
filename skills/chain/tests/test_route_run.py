@@ -24,6 +24,8 @@ A `codex` stub on PATH stands in for the real one; what it does is read from the
   RR15 an item's own `after` reaches the plan; a dependency that ended in a violation is not finished
   RR16 a call past --timeout is stopped with every process it started
   RR17 a group emptied and planned again runs none of its older lines
+  RR18 a session `/ktkit:quota-handoff` holds (triggered or paused): `plan` winds every line down and `run`
+       launches nothing it planned before the hold
 
 Run:  python3 skills/chain/tests/test_route_run.py
 """
@@ -125,7 +127,9 @@ class Fixture(object):
         self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
         self.env = {k: v for k, v in os.environ.items() if k not in DROP}
         self.env.update(PATH=self.bindir + os.pathsep + self.env.get("PATH", ""),
-                        CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"), CODEX_HOME=os.path.join(tmp, "codex-home"))
+                        CLAUDE_CONFIG_DIR=os.path.join(tmp, "config"), CODEX_HOME=os.path.join(tmp, "codex-home"),
+                        KTKIT_QUOTA_STATE_DIR=os.path.join(tmp, "quota-state"), CLAUDE_CODE_SESSION_ID="rr-session")
+        self.env.pop("CLAUDE_PID", None)
 
     def git(self, *args):
         subprocess.run(["git", "-C", self.repo] + list(args), check=True, capture_output=True)
@@ -371,6 +375,20 @@ def main():
         rc, res, text = fx.run(base)
         check("RR17 a group emptied and planned again runs none of its older lines",
               rc == 2 and "NO-CODEX-LINES" in text and not res, text)
+
+        # RR18
+        base, plan, rc, text = fx.run_dir("rr18", [("Q1", look)], {"Q1": "Where is it?\n"})
+        os.makedirs(fx.env["KTKIT_QUOTA_STATE_DIR"], exist_ok=True)
+        io.open(os.path.join(fx.env["KTKIT_QUOTA_STATE_DIR"], "session-rr-session.json"), "w").write(
+            json.dumps({"session_id": "rr-session", "status": "triggered", "threshold": 80.0}))
+        rc, res, text = fx.run(base)
+        check("RR18 a line planned before the hold is not launched",
+              res.get("Q1", {}).get("outcome") == "not-run" and "quota-handoff" in res["Q1"].get("reason", "")
+              and not rows(base, "fallback"), text)
+        plan2 = fx.plan(base)
+        check("RR18 planned while held, every line winds down",
+              plan2.get("Q1", {}).get("engine") == "wind-down" and "quota-handoff" in plan2["Q1"].get("reason", ""),
+              plan2)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n%d failure(s)" % len(failures))

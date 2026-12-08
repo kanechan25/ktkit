@@ -113,6 +113,7 @@ STATE_DIRNAME = "ktkit-quota-handoff"
 EXIT_GO, EXIT_UNKNOWN, EXIT_PAUSE, EXIT_CHANGED = 0, 2, 3, 4
 
 FILL = "<fill:"
+STARTS_WORK = re.compile(r"\bcodex\s+(?:[^|;&\n]*\s)?exec(?![\w-])|\broute\.py[\"']?\s+run(?![\w-])")
 INTERCEPT = re.compile(r"^\s*/(?:ktkit:)?quota-handoff(?:[ \t]+(.*?))?\s*$", re.S)
 
 
@@ -1093,6 +1094,17 @@ def hook_main(payload):
         return 0
     status = state["status"]
     in_subagent = bool(payload.get("agent_id"))
+
+    if event == "PreToolUse" and payload.get("tool_name") == "Bash":
+        # A Bash call is never measured here: only one that starts routed work -- `codex exec`, `route.py run` --
+        # is refused, and only on a status already set. The lead spends Claude to start it and to read its reply.
+        command = (payload.get("tool_input") or {}).get("command") or ""
+        if status in ("triggered", "paused") and STARTS_WORK.search(command):
+            _emit({"hookSpecificOutput": {
+                "hookEventName": event, "permissionDecision": "deny",
+                "permissionDecisionReason": "[ktkit quota] paused at the threshold: no new Codex call or "
+                                            "routed run may start. Follow %s." % pause_guide()}})
+        return 0
 
     if event == "Stop":
         if status == "triggered" and not payload.get("stop_hook_active") and not in_subagent:

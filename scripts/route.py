@@ -1047,6 +1047,23 @@ def cross_engine(fields, o):
     return "claude", "cross: Codex wrote it (%s) -- Claude judges" % source
 
 
+def handoff_hold():
+    """The reason `/ktkit:quota-handoff` holds this session -- it crossed its own threshold (`triggered`) or wrote
+    its checkpoint (`paused`) -- or None. Read from the session's state file, no network: the hook measures, this
+    only obeys. Codex spends no Claude quota, but the lead spends it to start a call and read its reply, so a held
+    session starts no new work on either engine. No session id or no state is not held."""
+    try:
+        import quota_session
+        sid = quota_session.session_id()
+        state = quota_session.load_state(sid) if sid else None
+    except Exception:                                            # noqa: BLE001 -- unreadable is not held
+        return None
+    if not isinstance(state, dict) or state.get("status") not in ("triggered", "paused"):
+        return None
+    return ("quota-handoff holds this session (%s at its %.0f%% threshold): start nothing new -- follow the pause "
+            "procedure" % (state["status"], float(state.get("threshold") or 0)))
+
+
 def decide(tid, fields, o):
     """One routing decision before the probe step, in ĐP §10's order. `o` holds the group's snapshot."""
     action = fields.get("action") or "A08"
@@ -1063,6 +1080,8 @@ def decide(tid, fields, o):
     klass = klass_of(fields)
     out["class"] = klass
     # 0. the wind-down gate stands before any new dispatch -- before the ceiling and every binding
+    if o.get("handoff"):
+        return dict(out, engine="wind-down", reason=o["handoff"])
     if o["cs"] == "out":
         return dict(out, engine="wind-down", reason="Claude out (%s): wind down before any new dispatch" % o["cnote"])
     if klass in ("script", "session"):
@@ -1422,7 +1441,7 @@ def cmd_plan(a):
          "balance": ctx.balance, "orchestrate": ctx.orchestrate, "cpace": pace_of(c, "claude"), "xpace": pace_of(q, "codex"), "ctx": ctx, "base": os.path.abspath(a.base),
          "transport": a.transport or "x", "orca": orca_reachable() if a.transport == "o" else False,
          "keep_open": a.keep_open, "challenge": a.challenge, "tasks": tasks,
-         "attempt": lambda t: len(tasks[t].get("attempts") or []) + 1}
+         "attempt": lambda t: len(tasks[t].get("attempts") or []) + 1, "handoff": handoff_hold()}
     pending = [t for t in group if t not in probed and t not in closed]
     rows = [decide(t, tasks[t], o) for t in pending]
     probe = None if after_probe else pick_probe(rows, tasks)
@@ -1786,11 +1805,14 @@ def call_codex(argv, brief, stream, err, timeout, guard=None):
 
 
 def mode_changed(row, repo, data):
-    """The reason a planned Codex line must not run now -- orchestrate, or the pair its cell resolves to, is not
-    what the plan composed -- or None. Read again before the registration and once more right before the call, so
+    """The reason a planned Codex line must not run now -- quota-handoff holds the session, or orchestrate, or the
+    pair its cell resolves to, is not what the plan composed -- or None. Read again before the registration and once more right before the call, so
     a switch made while `run` runs is seen; one made in the milliseconds between that read and the process start
     is not (RB85). The last read is `call_codex`'s guard, after every file is open."""
     import models
+    held = handoff_hold()
+    if held:
+        return held
     try:
         before = models.config_stamp(repo, data)
         now = models.Context(repo, row.get("profile"), data)
@@ -1887,7 +1909,8 @@ def run_one(row, a, brief, files, out, state):
         why = seen.get("why") if status == GUARDED else "a file of the call would not open (%s)" % open_error
         out.update(outcome="claude", reason="%s, after this line was registered" % why,
                    verdict={"engine": "claude", "fallback_from": "codex",
-                            "reason": "orchestrate changed before launch" if status == GUARDED else "not launched",
+                            "reason": ("quota-handoff hold before launch" if why.startswith("quota-handoff") else
+                                       "orchestrate changed before launch") if status == GUARDED else "not launched",
                             "escalation": False, "claude_cell": row.get("claude_cell"),
                             "claude_agent": row.get("claude_agent")})
         return
@@ -1980,6 +2003,7 @@ def cmd_run(a):
     root = os.path.realpath(a.repo) if a.repo else None
     import models
     modes = {}
+    held = handoff_hold()
     results, runnable = {}, []
     for r in lines:
         res = {"task": r["task"], "key": r.get("key"), "role": r.get("role"), "engine": "codex"}
@@ -1991,7 +2015,9 @@ def cmd_run(a):
             now = models.Context(where, None, a.data)
             modes[where] = (now.orchestrate, now.orchestrate_source)
         mode_now, mode_source = modes[where]
-        if tasks and r["task"] not in tasks:
+        if held:
+            res.update(outcome="not-run", reason=held)
+        elif tasks and r["task"] not in tasks:
             res.update(outcome="not-run", reason="%s is no longer in the task file -- plan the group again" % r["task"])
         elif mode_now != (r.get("orchestrate") or "tier"):
             res.update(outcome="not-run", reason="the plan was made under orchestrate %s; orchestrate is now %s "

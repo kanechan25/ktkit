@@ -378,7 +378,7 @@ With the engine mode `claude` nothing below sends work to Codex: `route.py plan`
 
 | Step | Rule |
 |---|---|
-| 0 | Claude `out` (at or above the run's `--wind-down`, default 96) ⇒ wind down before any new dispatch — before the ceiling and every binding |
+| 0 | `/ktkit:quota-handoff` holds the session (its state is `triggered` or `paused`, read from the state file, no network) or Claude `out` (at or above the run's `--wind-down`, default 96) ⇒ wind down before any new dispatch — before the ceiling and every binding; `route.py run` launches nothing while the session is held, and the hook refuses a Bash call that starts `codex exec` or `route.py run` |
 | 1 | mode `claude`, a task the lead holds on Claude (`engine: claude`), Codex not callable (the step-00 executor preflight said so, or no `codex`), or Codex `out` (rate limit reached, or a call refused for quota that no newer reading answers) ⇒ Claude; `mode: inline` or `executor: trivial` ⇒ no dispatch |
 | 2 | `pin` ⇒ Claude; `cross` ⇒ the cross rule (G15), never a binding; A03 spills only with `needs: files`; a `senior` cell ⇒ Claude |
 | 2s | a task with an attempt **on the profile in force** keeps that attempt's engine, agent or role file on an ordinary retry; a raise keeps the engine unless that engine just went `tight` or `out`, and a task that began with the project's agent on Claude stays there. A rerun on another profile starts again at the level's cell |
