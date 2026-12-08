@@ -1052,6 +1052,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.2.1 — a Codex reply is no longer thrown away for how it writes a path
+
+A Codex reply whose citations were markdown links (`[a.ts:12](/abs/a.ts:12)`), in backticks, `#L12` anchors or absolute paths with a space was refused as `UNPARSEABLE` and rerun on Claude, so the same reading was paid twice. A global rule Codex reads (an `AGENTS.md`, or a `CLAUDE.md` it is told to follow) is enough to produce those forms. `route.py check` now reads each citation as the bare `path:line` it names, and every role contract that asks for a `path:line` asks for it bare and says its format wins over such a rule. Nothing to do on upgrade; if you installed the role contracts at the Codex side (`/ktkit:codex-setup l2 --apply` or `l1 --apply`), run the same command again to refresh them; `/ktkit:codex-setup` shows an outdated copy as `SKEW`.
+
 ### Upgrading to 8.2.0 — one switch, off by default, and a lead for the chat
 
 **Breaking: orchestration is off after the upgrade.** A new key, `orchestrate`, holds both mechanisms of 8.0.0 and 8.1.0 — the cell table and the routing to Codex — and defaults to `off`, on a fresh install and on upgrade alike. Under `off` the session is a plain Claude session: no model or effort is passed to a dispatch, no work goes to Codex, `selftest` prints a skip line and `/ktkit:lead` stops with `ORCHESTRATE-OFF`. Your `/model` and `/effort` stay yours in every mode. To get the 8.1.0 behaviour back, run `/ktkit:config orchestrate tier`, and `/ktkit:config balance percent` for the 8.1.0 comparison between the two quota readings. `--repo` on either command pins it for one repository only.
