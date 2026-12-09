@@ -28,6 +28,7 @@ The chain never names a project agent. The same role is `backend-implementer` in
 | `translator` | translating a document into a file | `Write` | a translation / localisation role | `general-purpose` |
 | `conflict-resolver` | the hunks of a merge conflict | `Edit` + `Write` | a merge-conflict role | `general-purpose` |
 | `pr-writer` | a pull request's title and body | no `Edit`/`Write` | a pull-request / release-notes role | `general-purpose` |
+| `phase` | `/ktkit:chain` 01, 03, 04 and 07 — the subagent that runs the lane's phase skill | `Edit` + `Write` + `Bash` + `Skill` + `Agent` (`Task` counts as `Agent`) | ⛔ never — a map file only | `general-purpose` |
 
 `ktkit:minimal-diff-guard` is **not** a slot. It answers a mechanical question — is this the change
 the brief asked for — in a format the chain parses, and no project role is a substitute for that.
@@ -35,6 +36,8 @@ the brief asked for — in a format the chain parses, and no project role is a s
 `resolver-code` stays with the plugin's resolver unless a map file says otherwise: questions about
 the code are most of every ladder, the resolver is the cheapest agent the plugin has, and a project
 role spawned five times a round is paid five times a round.
+
+`phase` is never matched automatically either: from 8.0.0 every phase runs in a subagent, and a repository that never wrote a map must keep running it on `general-purpose` exactly as before, whatever roles its agents describe. A map file gives it to a project agent that carries the project's sources of truth and the hooks keyed on its role. The keys `phase-01`, `phase-03`, `phase-04` and `phase-07` give one phase its own agent; a phase without its own key uses `phase`. An agent the map gives a phase is used, not reported `S2`: the slot has no role for its description to match. A run whose step-00 assignment names no `phase` agent dispatches `general-purpose` exactly as 8.2.2 did, with no extra command; one that names it resolves it with `agents.py resolve --base <chain-dir> --slot phase-<NN>` and registers the dispatch with `--agent-type <that agent>`, so `hooks/model-gate.py` refuses `general-purpose` in its place and treats it as any agent its owner wrote — no `model`, the cell's effort only when its file declares none.
 
 ## Precedence
 
@@ -66,6 +69,8 @@ The map file is a two-level subset of YAML:
 reviewer: security-reviewer
 resolver-business: domain-analyst
 spec-gate: domain-analyst
+phase: domain-writer
+phase-07: plan-converger
 worker:
   services/api/: api-builder
   apps/web/: web-builder
@@ -148,4 +153,4 @@ the agent `execution.yml` recorded for it.
 
 A phase skill invoked directly — `/ktkit:analyze-feat`, `/ktkit:rca` — has no chain directory. It
 calls `agents.py resolve --repo <root> --slot <slot>`, which scans on the spot and writes nothing, so
-the same agents are used whichever way the skill was started.
+the same agents are used whichever way the skill was started. It has no `phase` slot: it already runs where it was invoked.

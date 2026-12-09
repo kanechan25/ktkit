@@ -22,6 +22,8 @@ only for ktkit's own labelled dispatches.
       a tail window that starts on a whole line
   G9  the step-05 worker: registered on its level's cell, raised with --escalated-from, refused when it
       leaves out its pair; the dispatch superpowers composes itself is not asked for fields
+  G12 a chain phase on `senior`: registered as general-purpose it passes on the cell's pair as before; registered
+      as the project agent `agents.py` resolved for `phase`, it is refused only a model, and must be that agent
 
 Run:  python3 skills/chain/tests/test_model_gate.py
 """
@@ -276,6 +278,29 @@ def main():
             proc.kill()
         proc.stdin.close()
         check("G10 a stdin that never closes does not hold the gate", _t.time() - t0 < 3, _t.time() - t0)
+
+        # G12 -- the phase slot (no change in the gate: an owner's agent is an owner's agent)
+        prun = os.path.join(tmp, "phase-run")
+        lp = register(prun, repo, "senior", payload, "--agent-type", "general-purpose", "--slot", "phase-01")
+        pair = {"model": "opus", "effort": "high"}          # senior on profile 1, as the G2 pair is junior's
+        rc, why = gate(lp, model=pair.get("model"), effort=pair.get("effort"))
+        check("G12 a general-purpose phase on its cell's pair passes", pair and why is None, (pair, why))
+        io.open(os.path.join(prun, "agents.json"), "w").write(json.dumps(
+            {"agents": [{"name": "proj-analyst", "scope": "project", "effort": None}], "plugins": {}}))
+        io.open(os.path.join(prun, "agents-resolved.jsonl"), "w").write(json.dumps(
+            {"key": "phase-03-a1", "agent": "proj-analyst", "slot": "phase-03", "source": "map"}) + "\n")
+        lp3 = register(prun, repo, "senior", payload, "--agent-type", "proj-analyst", "--slot", "phase-03",
+                       "--key", "phase-03-a1")
+        rc, why = gate(lp3, agent="proj-analyst", model=pair.get("model"), effort=pair.get("effort"))
+        check("G12 a project phase agent is refused a model", why and "do not pass a model" in why, why)
+        check("G12 and passes with the cell's effort", gate(lp3, agent="proj-analyst", effort=pair.get("effort"))[1] is None)
+        rc, why = gate(lp3, agent="general-purpose", effort=pair.get("effort"))
+        check("G12 general-purpose in its place is refused", why and "resolved to agent `proj-analyst`" in why, why)
+        lp4 = register(prun, repo, "senior", payload, "--agent-type", "proj-analyst", "--slot", "phase-04")
+        rc, why = gate(lp4, agent="general-purpose", effort=pair.get("effort"))
+        check("G12 without --record, the registered --agent-type alone holds the agent",
+              why and "resolved to agent `proj-analyst`" in why, why)
+        check("G12 and a second phase dispatch gets its own key, as before", lp4 != lp3 and "key=d-" in lp4, lp4)
 
         # G8
         manifest = json.load(io.open(os.path.join(ROOT, ".claude-plugin", "plugin.json"), encoding="utf-8"))

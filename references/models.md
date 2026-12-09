@@ -289,6 +289,7 @@ A dispatch names a slot; `scripts/agents.py` names the agent that fills it — t
 | `translator` | A19 | `Write` | `general-purpose` |
 | `conflict-resolver` | A18 | `Edit` + `Write` | `general-purpose` |
 | `pr-writer` | A17 | no | `general-purpose` |
+| `phase` | `chain` 01, 03, 04, 07 — the lane's phase skill; `phase-01` … `phase-07` override it for one phase | `Edit` + `Write` + `Bash` + `Skill` + `Agent` | `general-purpose` (map file only) |
 
 `ktkit:minimal-diff-guard` (A11) is not a slot: no project role replaces it.
 

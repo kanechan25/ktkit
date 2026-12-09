@@ -50,6 +50,13 @@ an agent in use.
   U24  a long S3 line and a malformed worker map are reported, not a crash
   U25  a non-worker slot given --paths prefers the agent whose description names them
   P1   the session rules carry the Agent protocol in four lines, and the command it prints runs
+  PH1  no map: `phase` is general-purpose, said nowhere in the chat, and phase-NN resolves to it
+  PH2  `phase` is never matched automatically, even by a business role with every tool
+  PH3  a map gives `phase` to a project agent: it resolves, and is used rather than reported S2
+  PH4  a map gives `phase` to an agent lacking Agent: M2, and the phase falls back to general-purpose
+  PH5  a `phase-NN` key overrides `phase` for that phase only; an unknown phase key is refused
+  PH6  --off: the phase runs general-purpose
+  PH7  a run whose agents.json predates the phase slot resumes with general-purpose
 
 Run:  python3 skills/chain/tests/test_agent_roster.py
 """
@@ -558,6 +565,77 @@ effort: high""")
         p = subprocess.run(cmd + " resolve --slot pr-writer --repo " + os.path.join(tmp, "u23"), shell=True,
                            capture_output=True, text=True, env=dict(os.environ, HOME=HOME))
         check("P1 the printed command runs", p.returncode == 0 and p.stdout.strip() == "pr-writer\tauto", (cmd, p.stdout, p.stderr))
+
+        # PH1 / PH2: no map -- the phase is never matched, and nothing new reaches the chat
+        repo, base = os.path.join(tmp, "ph1"), os.path.join(tmp, "ph1-run")
+        os.makedirs(repo)
+        standard(repo)
+        agent(repo, "ba.md", """
+name: business-analyst
+description: Business analyst. Analyses the requirements and the acceptance criteria, writes the analysis and the spec.
+tools: [Read, Grep, Glob, Edit, Write, Bash, Skill, Agent]""")
+        rc, out, st = scan(repo, base)
+        check("PH1 phase defaults to general-purpose",
+              st["slots"]["phase"] == {"agent": "general-purpose", "source": "default"}, st["slots"].get("phase"))
+        check("PH1 the chat says nothing about the phase", "phase" not in out, out)
+        for k in ("phase", "phase-01", "phase-07"):
+            check("PH1 resolve %s" % k, resolve(base, k)[1] == "general-purpose\tdefault", resolve(base, k))
+        check("PH2 a business role with every tool is not matched to phase",
+              st["slots"]["phase"]["agent"] == "general-purpose" and "business-analyst" not in
+              [st["slots"][k].get("agent") for k in st["slots"] if k.startswith("phase")], st["slots"])
+
+        # PH3 / PH4 / PH5: the map decides
+        repo, base = os.path.join(tmp, "ph3"), os.path.join(tmp, "ph3-run")
+        os.makedirs(repo)
+        agent(repo, "pa.md", """
+name: proj-analyst
+description: Analyses an issue with the project's sources of truth.
+tools: [Read, Grep, Glob, Edit, Write, Bash, Skill, Task]""")
+        agent(repo, "planner.md", """
+name: proj-planner
+description: Plans a decided change.
+tools: [Read, Grep, Glob, Edit, Write, Bash, Skill, Agent]""")
+        agent(repo, "thin.md", """
+name: thin-writer
+description: Writes a file.
+tools: [Read, Edit, Write, Bash, Skill]""")
+        mp = os.path.join(tmp, "ph3.map.yml")
+        io.open(mp, "w").write("phase: proj-analyst\nphase-04: proj-planner\nphase-07: thin-writer\nphase-99: proj-planner\n")
+        rc, out, st = scan(repo, base, "--map", mp)
+        check("PH3 the step-00 chat names the phase agent", "phase → proj-analyst (map" in out
+              and "phase-04 → proj-planner (map" in out, out)
+        check("PH3 resolve phase-01 -> the map's agent", resolve(base, "phase-01")[1] == "proj-analyst\tmap",
+              resolve(base, "phase-01"))
+        check("PH3 an agent declaring `Task` has the Agent tool", st["slots"]["phase"].get("source") == "map", st["slots"])
+        pa = next(a for a in st["agents"] if a["name"] == "proj-analyst")
+        check("PH3 the mapped agent is used, not S2", pa["skipped"] is None, pa["skipped"])
+        check("PH3 and is not reported", not any(w["agent"] == "proj-analyst" for w in st["warnings"]), st["warnings"])
+        check("PH3 agents.md names it", "| phase | `proj-analyst` | map" in io.open(os.path.join(base, "agents.md")).read())
+        check("PH5 phase-04 has its own agent", resolve(base, "phase-04")[1] == "proj-planner\tmap", resolve(base, "phase-04"))
+        check("PH5 phase-03 falls back to phase", resolve(base, "phase-03")[1] == "proj-analyst\tmap", resolve(base, "phase-03"))
+        mcodes = [(w["code"], w["agent"], w["slot"]) for w in st["warnings"]]
+        check("PH4 a phase agent lacking Agent is M2", ("M2", "thin-writer", "phase-07") in mcodes, mcodes)
+        check("PH4 and that phase falls back to phase", resolve(base, "phase-07")[1] == "proj-analyst\tmap",
+              resolve(base, "phase-07"))
+        rc, o = run("resolve", "--base", base, "--slot", "phase-99")
+        check("PH5 an unknown phase key is refused", rc == 2 and "UNKNOWN-SLOT" in o, o)
+        io.open(mp, "w").write("phase: thin-writer\n")
+        rc, out, st = scan(repo, base, "--map", mp)
+        check("PH4 M2 on phase -> general-purpose", resolve(base, "phase-01")[1] == "general-purpose\tdefault"
+              and any(w["code"] == "M2" and w["slot"] == "phase" for w in st["warnings"]), (st["warnings"], resolve(base, "phase-01")))
+
+        # PH7: a run started before the phase slot existed (agents.json without it) resumes on the default
+        old = os.path.join(tmp, "ph7-run")
+        os.makedirs(old)
+        st_old = dict(st)
+        st_old["slots"] = {k: v for k, v in st["slots"].items() if not k.startswith("phase")}
+        io.open(os.path.join(old, "agents.json"), "w").write(json.dumps(st_old))
+        check("PH7 an old agents.json resolves phase-01 to general-purpose",
+              resolve(old, "phase-01")[1] == "general-purpose\tdefault", resolve(old, "phase-01"))
+
+        # PH6
+        rc, out, st = scan(repo, os.path.join(tmp, "ph6-run"), "--off")
+        check("PH6 --off: phase is general-purpose", resolve(os.path.join(tmp, "ph6-run"), "phase-03")[1] == "general-purpose\toff")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -576,6 +654,9 @@ effort: high""")
     check("D3 step 05 picks the worker by the brief's paths", "--slot worker --paths" in chain)
     check("D3 and the reviewer by its slot", "--slot reviewer" in chain)
     check("D4 the guard is never replaced", "replace `ktkit:minimal-diff-guard`" in chain)
+    check("D5 a phase dispatches the agent its slot resolves", "resolve --base <chain-dir> --slot phase-<NN>`" in chain
+          and "--agent-type <phase agent>" in chain and "The phase agent is `general-purpose`" in chain
+          and "--agent-type general-purpose --cell senior --slot phase" not in chain)
 
     print()
     print("%d failure(s)" % len(failures) if failures else "all passed")

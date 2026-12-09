@@ -22,6 +22,9 @@ ktkit names **slots**, never agents, because the same role is called
   translator         translates a document into a file               Write
   conflict-resolver  resolves the hunks of a merge conflict          Edit+Write
   pr-writer          drafts a pull request title and body            read-only
+  phase              runs a chain phase skill (01, 03, 04, 07)       Edit+Write+Bash+Skill+Agent
+                     -- a map file only, never matched automatically; `phase-01`,
+                     `phase-03`, `phase-04`, `phase-07` override it for one phase
 
 The ladder, first match wins: `--off`, then a hand-written map file, then the
 automatic match, then the slot's default -- which is exactly what ran before
@@ -99,10 +102,12 @@ import sys
 import time
 
 SLOTS = ("resolver-business", "resolver-code", "explorer", "worker", "reviewer", "spec-gate",
-         "critic", "bulk-editor", "translator", "conflict-resolver", "pr-writer")
+         "critic", "bulk-editor", "translator", "conflict-resolver", "pr-writer", "phase")
 READ_ONLY_SLOTS = ("resolver-business", "resolver-code", "explorer", "reviewer", "spec-gate",
                    "critic", "pr-writer")
-WRITE_SLOTS = ("worker", "bulk-editor", "translator", "conflict-resolver")
+WRITE_SLOTS = ("worker", "bulk-editor", "translator", "conflict-resolver", "phase")
+# A map file may give one chain phase its own agent; without the key the phase uses `phase`.
+PHASE_KEYS = ("phase-01", "phase-03", "phase-04", "phase-07")
 
 # What each slot dispatched before this script existed. `reviewer` names a skill,
 # not an agent: superpowers:requesting-code-review dispatches its own reviewer.
@@ -118,6 +123,7 @@ DEFAULTS = {
     "translator": "general-purpose",
     "conflict-resolver": "general-purpose",
     "pr-writer": "general-purpose",
+    "phase": "general-purpose",
 }
 
 # The tools a writing slot needs; a read-only slot needs no Edit/Write.
@@ -126,7 +132,12 @@ SLOT_TOOLS = {
     "bulk-editor": ("Edit", "Write", "Bash"),
     "translator": ("Write",),
     "conflict-resolver": ("Edit", "Write"),
+    # A phase skill writes its artifact, runs scripts, is invoked with the Skill tool and
+    # dispatches its own resolvers and explorers.
+    "phase": ("Edit", "Write", "Bash", "Skill", "Agent"),
 }
+# Claude Code's subagent tool was called `Task` before `Agent`; an agent file may still say so.
+TOOL_ALIASES = {"Agent": ("Agent", "Task")}
 
 # Agents a map file may name although no file under .claude/agents/ defines them.
 BUILTIN = {
@@ -621,29 +632,32 @@ def build(repo, map_path=None, off=False, cwd=None):
         if not skip:
             usable.setdefault(ROLE_SLOT[a["role"]], []).append(a)
 
-    def map_ok(slot, name):
+    def map_ok(slot, name, key=None):
+        key = key or slot
+        fallback = "slot `phase`" if key in PHASE_KEYS else DEFAULTS.get(slot) or "(không chạy)"
         kind = kind_of(name, agents, state["plugins"], repo)
         if kind == "missing":
-            state["warnings"].append({"code": "M1", "agent": name, "slot": slot, "scope": "map",
-                                      "reason": "agents.map.yml gán cho `%s` nhưng không có agent tên này" % slot,
-                                      "fallback": DEFAULTS.get(slot) or "(không chạy)",
+            state["warnings"].append({"code": "M1", "agent": name, "slot": key, "scope": "map",
+                                      "reason": "agents.map.yml gán cho `%s` nhưng không có agent tên này" % key,
+                                      "fallback": fallback,
                                       "fix": "sửa tên trong agents.map.yml"})
             return False
         need_write = slot in WRITE_SLOTS
         declared = next((a for a in agents if a["name"] == name), None) or state["plugins"].get(name)
         if declared and declared.get("tools") is not None and need_write:
-            lacking = [x for x in SLOT_TOOLS[slot] if x not in declared["tools"]]
+            lacking = [x for x in SLOT_TOOLS[slot]
+                       if not any(t in declared["tools"] for t in TOOL_ALIASES.get(x, (x,)))]
             if lacking:
-                state["warnings"].append({"code": "M2", "agent": name, "slot": slot, "scope": "map",
-                                          "reason": "agents.map.yml gán `%s` cho agent thiếu %s" % (slot, ", ".join(lacking)),
-                                          "fallback": DEFAULTS.get(slot) or "(không chạy)",
+                state["warnings"].append({"code": "M2", "agent": name, "slot": key, "scope": "map",
+                                          "reason": "agents.map.yml gán `%s` cho agent thiếu %s" % (key, ", ".join(lacking)),
+                                          "fallback": fallback,
                                           "fix": "thêm tool còn thiếu hoặc chọn agent khác trong agents.map.yml"})
                 return False
         if kind is not None and (kind == "write") != need_write:
-            state["warnings"].append({"code": "M2", "agent": name, "slot": slot, "scope": "map",
+            state["warnings"].append({"code": "M2", "agent": name, "slot": key, "scope": "map",
                                       "reason": "agents.map.yml gán `%s` cho agent %s" % (
-                                          slot, "chỉ đọc" if need_write else "có quyền ghi"),
-                                      "fallback": DEFAULTS.get(slot) or "(không chạy)",
+                                          key, "chỉ đọc" if need_write else "có quyền ghi"),
+                                      "fallback": fallback,
                                       "fix": "chọn agent khác trong agents.map.yml"})
             return False
         return True
@@ -655,7 +669,8 @@ def build(repo, map_path=None, off=False, cwd=None):
             state["slots"][slot] = {"agent": mapping[slot], "source": "map",
                                     "scope": scope_of(mapping[slot], agents, state["plugins"])}
             continue
-        if slot == "resolver-code":
+        if slot in ("resolver-code", "phase"):
+            # Neither is ever matched automatically: only a map file changes them.
             state["slots"][slot] = {"agent": DEFAULTS[slot], "source": "default"}
             continue
         if slot == "spec-gate":
@@ -671,6 +686,18 @@ def build(repo, map_path=None, off=False, cwd=None):
                                     "candidates": [a["name"] for a in top]}
         else:
             state["slots"][slot] = {"agent": DEFAULTS[slot], "source": "default"}
+
+    for key in PHASE_KEYS:
+        if mapping and isinstance(mapping.get(key), str) and map_ok("phase", mapping[key], key):
+            state["slots"][key] = {"agent": mapping[key], "source": "map",
+                                   "scope": scope_of(mapping[key], agents, state["plugins"])}
+    # An agent the map gave a phase is used, whatever role its description has: S2 (no slot
+    # for its role, or tools against it) no longer applies. S1 and S3 are still reported.
+    phase_agents = {state["slots"][k]["agent"] for k in ("phase",) + PHASE_KEYS
+                    if state["slots"].get(k, {}).get("source") == "map"}
+    for a in agents:
+        if a["name"] in phase_agents and a["skipped"] and a["skipped"][0] == "S2":
+            a["skipped"] = None
 
     if mapping and not isinstance(mapping.get("worker"), dict):
         state["warnings"].append({"code": "M3", "agent": str(mapping.get("worker")), "slot": "worker", "scope": "map",
@@ -721,7 +748,7 @@ def build(repo, map_path=None, off=False, cwd=None):
     elif state["present"] and not project:
         state["info"].append("project có .claude/agents/ nhưng không file nào khai `name:`")
     fallen = ["%s → %s" % (slot, state["slots"][slot]["agent"]) for slot in SLOTS
-              if state["slots"][slot]["source"] == "default" and slot not in ("resolver-code", "spec-gate")]
+              if state["slots"][slot]["source"] == "default" and slot not in ("resolver-code", "spec-gate", "phase")]
     if fallen:
         state["info"].append("Slot không có agent project hay global nào khớp, dùng mặc định: %s" % "; ".join(fallen))
     if state["slots"]["spec-gate"]["source"] == "default":
@@ -899,7 +926,8 @@ def chat_block(state):
         out.append(("ℹ️ [ktkit:chain] " if not line.startswith("Slot") else "") + line)
     if not w and not state["info"]:
         out.append("✅ [ktkit:chain] agent của project: " + assignment_line(state))
-    elif state["agents"]:
+    elif state["agents"] or any(k.startswith("phase") and s.get("source") == "map"
+                                for k, s in state["slots"].items()):
         out.append("")
         out.append("Bảng gán: " + assignment_line(state))
     return "\n".join(out).rstrip() + "\n"
@@ -907,7 +935,7 @@ def chat_block(state):
 
 def assignment_line(state):
     bits = []
-    for slot in SLOTS:
+    for slot in SLOTS + tuple(k for k in PHASE_KEYS if k in state["slots"]):
         s = state["slots"].get(slot, {})
         if slot == "worker" and s.get("source") == "per-task":
             names = sorted(set(state["worker"]["candidates"]) | set(state["worker"]["map"].values()))
@@ -924,7 +952,7 @@ def render_md(state):
                state["at"], state["mode"], " · map `%s`" % state["map"] if state["map"] else "",
                ", ".join(state.get("scopes") or ["project", "user"])),
            "", "## Slots", "", "| Slot | Agent | Decided by |", "| ---- | ----- | ---------- |"]
-    for slot in SLOTS:
+    for slot in SLOTS + tuple(k for k in PHASE_KEYS if k in state["slots"]):
         s = state["slots"].get(slot, {})
         if slot == "worker" and s.get("source") == "per-task":
             agent = "per task: map %s · candidates %s" % (
@@ -1047,8 +1075,8 @@ def write_record(path, row):
 
 
 def cmd_resolve(a):
-    if a.slot not in SLOTS:
-        print("UNKNOWN-SLOT  %s (one of %s)" % (a.slot, ", ".join(SLOTS)))
+    if a.slot not in SLOTS and a.slot not in PHASE_KEYS:
+        print("UNKNOWN-SLOT  %s (one of %s)" % (a.slot, ", ".join(SLOTS + PHASE_KEYS)))
         return 2
     if a.record and not (a.key or "").strip():
         print("NO-KEY  --record needs --key <the dispatch this decision is for>")
@@ -1061,7 +1089,10 @@ def cmd_resolve(a):
         if source == "default":
             reason = "no worker covers every production path of the task"
     else:
-        s = state["slots"].get(a.slot) or {"agent": DEFAULTS[a.slot], "source": "default"}
+        s = state["slots"].get(a.slot)
+        if s is None and a.slot in PHASE_KEYS:
+            s = state["slots"].get("phase")        # no key of its own: the phase slot decides
+        s = s or {"agent": DEFAULTS["phase" if a.slot in PHASE_KEYS else a.slot], "source": "default"}
         agent, source, cands = s.get("agent"), s.get("source"), s.get("candidates", [])
         if source == "ambiguous" and s.get("agent"):
             source = "lead"
@@ -1070,7 +1101,8 @@ def cmd_resolve(a):
             if hit:
                 agent, source, cands = hit
         if source == "default":
-            reason = "no project or user agent fits the slot"
+            reason = ("agents.map.yml names no agent for the phase" if a.slot == "phase" or a.slot in PHASE_KEYS
+                      else "no project or user agent fits the slot")
     if a.choose:
         if source != "ambiguous" or a.choose not in cands:
             print("NOT-A-CANDIDATE  %s is not an open choice for %s" % (a.choose, a.slot))
