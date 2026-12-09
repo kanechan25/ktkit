@@ -1,6 +1,6 @@
 {
   "name": "ktkit",
-  "version": "8.2.2",
+  "version": "8.2.3",
   "description": "The role contracts ktkit hands to Codex -- worker, bulk-edit, reviewer, critic, resolver, translate, reader, analyst -- each a machine-readable reply format and the rules of one role. Installed, a ktkit brief can name the role instead of embedding it.",
   "author": {
     "name": "kanechan25"

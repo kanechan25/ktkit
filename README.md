@@ -1052,6 +1052,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.2.3 — a chain phase can run on the project's agent
+
+Since 8.0.0 every `/ktkit:chain` phase (01, 03, 04, 07) ran in a subagent fixed to `general-purpose`, and a `phase:` key in `agents.map.yml` was ignored. `agents.py` now has a `phase` slot that only a map file sets — it is never matched automatically — with `phase-01`, `phase-03`, `phase-04` and `phase-07` to give one phase its own agent. The agent needs `Edit`, `Write`, `Bash`, `Skill` and `Agent` (or `Task`), else the map line is reported `M2` and the phase keeps `general-purpose`. Nothing to do on upgrade: without a `phase` key the step-00 chat, the phase dispatch and the commands the lead runs are those of 8.2.2; `agents.json` gains `slots.phase` and `agents.md` one row. See references/agents.md.
+
 ### Upgrading to 8.2.2 — a session quota-handoff paused starts no Codex work
 
 `/ktkit:quota-handoff --at <pct>` stopped new subagents at its threshold, but the router never read it: `route.py plan` still planned Codex lines, `route.py run` still launched them, and a `codex exec` from Bash went through, each paid for in the lead's Claude quota. The router now reads the session's quota-handoff state (no network): while it is `triggered` or `paused`, `route.py plan` answers `wind-down` for every line, `route.py run` launches nothing, and `/ktkit:lead` and `/ktkit:delegate` go to the pause procedure. The quota-handoff hook also watches `Bash` before it runs and refuses only a command that starts `codex exec` or `route.py run`, and only once the session is held. A session that never ran `/ktkit:quota-handoff` pays one more interpreter start per Bash call and nothing else.
