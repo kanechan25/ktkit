@@ -60,6 +60,9 @@ BANNED = [
     (r"積算", "a domain term from one project"),
     (r"見積", "a domain term from one project"),
     (r"/Users/[a-z]+/", "an absolute path from one machine"),
+    (r"\befexis\b", "an organisation name"),
+    (r"\bpic-shared\b", "a project folder name"),
+    (r"\bsdlc-run-pic\b", "a skill of one project"),
 ]
 
 # `.claude/claude/` was banned here once, read as a layout private to the machine

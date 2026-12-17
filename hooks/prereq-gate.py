@@ -17,14 +17,17 @@ directory, and answers one question -- may this skill start.
 
 Two scopes, because the two dependencies are not needed by the same skills:
 
-  superpowers   every ktkit skill except `help`, `quota-handoff`, `config` and `codex-setup`. It is the
+  superpowers   every ktkit skill except `help`, `quota-handoff`, `config`, `codex-setup`
+                and `codex-audit`. It is the
                 execution discipline the whole plugin defers to. `help` is
                 exempt because a gate that hides the instructions for clearing
                 it is a trap; `quota-handoff` because it runs one stdlib script,
                 defers to nothing, and is meant for sessions that are not doing
                 ktkit work at all; `config` because it is where `doctor` is
                 printed, and calls no other skill; `codex-setup` because it
-                installs nothing without --apply and calls no other skill.
+                installs nothing without --apply and calls no other skill;
+                `codex-audit` because it runs one stdlib script and Codex,
+                and calls no other skill.
   speckit       only the skills that preflight the `speckit` group. Listed in
                 SPECKIT_SKILLS and kept honest by
                 skills/chain/tests/test_prereq_gate.py, which reads the skill
@@ -83,7 +86,8 @@ SPECKIT_SKILLS = ("chain", "cr-delta", "feat-req-specs", "feat-req-plan", "feat-
 # `codex-setup` runs one stdlib script that installs nothing without --apply and
 # calls no other skill: setup for the Codex side, like `config` for this one.
 # `lead` runs plugin scripts and dispatches subagents; it invokes no other skill.
-EXEMPT = ("help", "quota-handoff", "config", "codex-setup", "lead")
+# `codex-audit` runs one stdlib script and the Codex CLI; it invokes no other skill.
+EXEMPT = ("help", "quota-handoff", "config", "codex-setup", "lead", "codex-audit")
 
 PREFIX = "ktkit:"
 
