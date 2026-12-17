@@ -1053,6 +1053,10 @@ ls ~/.claude/plugins/cache/ktkit/ktkit/     # one directory per installed versio
 
 Old versions are kept beside the new one, and the one in use is recorded in `~/.claude/plugins/installed_plugins.json`.
 
+### Upgrading to 8.3.0 — codex-audit, an independent Codex audit of one document
+
+A new skill, `/ktkit:codex-audit` (see Supporting skills). It runs only when typed or asked for, writes only under `.claude/claude/codex-audit/` and the one file it audits, and is exempt from the superpowers prerequisite gate like `quota-handoff`. Nothing else changes: no hook, router, chain step or model table reads it. Nothing to do on upgrade; a repository that wants extra evidence sources adds `.claude/claude/codex-audit.json` (`skills/codex-audit/references/profile.md`).
+
 ### Upgrading to 8.2.3 — a chain phase can run on the project's agent
 
 Since 8.0.0 every `/ktkit:chain` phase (01, 03, 04, 07) ran in a subagent fixed to `general-purpose`, and a `phase:` key in `agents.map.yml` was ignored. `agents.py` now has a `phase` slot that only a map file sets — it is never matched automatically — with `phase-01`, `phase-03`, `phase-04` and `phase-07` to give one phase its own agent. The agent needs `Edit`, `Write`, `Bash`, `Skill` and `Agent` (or `Task`), else the map line is reported `M2` and the phase keeps `general-purpose`. Nothing to do on upgrade: without a `phase` key the step-00 chat, the phase dispatch and the commands the lead runs are those of 8.2.2; `agents.json` gains `slots.phase` and `agents.md` one row. See references/agents.md.
